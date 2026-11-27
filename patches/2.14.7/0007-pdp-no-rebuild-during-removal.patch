@@ -17,8 +17,8 @@ are processed at the same moment, which is what a process does when it runs
 again after being stopped for longer than the lease: its event thread fires the
 overdue lease timer while its listener thread reads the announcements that
 queued up. Traced with a stopped and resumed process on a shared-memory-only
-world: every split run shows "remove begins, create begins, create assigned,
-remove ends" on the resumed side, and no whole run does.
+world: the split runs show "remove begins, create begins, create assigned,
+remove ends" on the resumed side at the last resume.
 
 PDPRemovalGate (a new private header) lists the participants being removed.
 remove_remote_participant() adds the participant in the critical section that
