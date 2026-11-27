@@ -47,6 +47,10 @@ jobs:
         run: repro/host_id.sh ${{ matrix.distro }}
       - name: The patched package keeps it whole with FASTDDS_HOST_ID (Fast DDS 2.14.x; split on the others)
         run: repro/host_id.sh ${{ matrix.distro }} out/*.deb
+      - name: The stock package leaves a pair blind or split after one process was stopped past the lease
+        run: repro/pause_world.sh ${{ matrix.distro }}
+      - name: The patched package brings every pair back whole (Fast DDS 2.14.x; blind on the others)
+        run: repro/pause_world.sh ${{ matrix.distro }} out/*.deb
       - uses: actions/upload-artifact@v4
         with:
           name: deb-${{ matrix.distro }}-${{ matrix.runner }}
