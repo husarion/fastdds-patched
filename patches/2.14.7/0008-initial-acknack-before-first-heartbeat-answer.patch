@@ -16,18 +16,20 @@ The reader asks again on every later heartbeat, for good.
 
 This is the state of two living participants after only one of them lost the
 other by lease: the reader's side dropped the writer's participant and builds
-a new WriterProxy on rediscovery, the writer's side kept its ReaderProxy. With
-one remote participant the resumed process drops it before anything else runs.
-With many, its listener threads renew most of the leases from the messages
-that queued up while the event thread is still removing the first few, so the
-resumed process keeps most of its proxies while every one of the others
-dropped it; and its writer sends heartbeats at once, to the readers of the
-participants it did drop and has matched again. Twelve never-stopped
-participants and one stopped three times for 25 s: 2 to 9 of the twelve never
-got the stopped participant's latched ros_discovery_info sample again (five
-runs), so its node stayed out of their ROS node lists. Traced: every one of
-them took a first heartbeat (first 11, last 11) on a WriterProxy that started
-from zero, skipped the initial ACKNACK and stayed at sequence number 10.
+a new WriterProxy on rediscovery, the writer's side kept its ReaderProxy. A
+pair of processes did not show it (every pair run came back whole). A world
+does. Twelve never-stopped participants and one stopped three times for 25 s:
+1 to 9 of the twelve never got the stopped participant's latched
+ros_discovery_info sample again (five runs), so its node stayed out of their
+ROS node lists. Traced on the readers: every one of the twelve took a first
+heartbeat (first 11, last 11) on a WriterProxy that started from zero and
+skipped the initial ACKNACK; the ones that ended blind stayed at sequence
+number 10, the others got number 11. Why the stopped process's writer kept
+some ReaderProxies and not others was not traced. By the code, its listener
+threads renew a lease from the messages that queued up before its event
+thread gets to that participant's overdue lease check, so it removes only
+some of the twelve, and its writer sends heartbeats at once to the readers of
+the ones it did remove and has matched again.
 
 The first heartbeat for a WriterProxy that starts from zero, on a reader that
 is not VOLATILE, now sends the initial ACKNACK right there. The answer to the
