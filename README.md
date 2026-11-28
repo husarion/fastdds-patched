@@ -218,6 +218,8 @@ A wider world with a slow bridge (eight more containers on `+husarion8`, 32 node
 
 What `+husarion9` did, read from the bridge with gdb while its lists came and went: six listener threads in a timed condition wait directly under `PDPListener::onNewCacheChangeAdded()` (the frame between is not symbolised in the stripped library; the gate's wait is the only one there), all three event threads idle (no removal running), and a user thread waiting on a condition in `MessageReceiver::removeEndpoint()`.
 
+On the Panther (2026-11-28, arm64 `+husarion10` library bind-mounted into the driver and the rosbridge containers, everything else on `+husarion8`): the shipped build went blind again on its baseline round (six nodes, the driver's among them, missing 30 s after three 25 s pauses), and with `+husarion10` the bridge listed `/controller_manager` at every read 5, 10, 20, 30 and 60 s after the last unpause in 5 rounds of 5. The list was 26 of 26 in round 1; in rounds 2 to 5 `/joy_node` was missing (the teleop's joystick node, alive the whole time in the patched driver process; not explained), and in round 4 the bridge's own two sibling nodes too, the residual described above.
+
 How a process gets stopped for 20 s outside a test: nothing in UGV OS pauses a container (no `podman pause`, no freezer, no SIGSTOP in the image or in the Cockpit agent), so on a robot's shared-memory world it takes a debugger, a `podman pause` by hand or a process starved that long. Fix 6 also covers the common case that needs no stop: two hosts on a link that was down for longer than the lease.
 
 ## Every process needs it
