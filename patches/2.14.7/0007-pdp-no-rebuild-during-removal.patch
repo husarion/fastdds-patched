@@ -37,6 +37,12 @@ of a participant carries the same sequence number the reader would have dropped
 them all as duplicates, with no proxy to expire. The history is now cleared
 first.
 
+The removal releases the gate by a copy of the GUID prefix taken before the
+tear-down. PDP::check_remote_participant_liveliness() passes the proxy's own
+m_guid as partGUID, and the tear-down clears the proxy, so released by
+partGUID the participant would stay in the gate for good and every later
+DATA(p) of it would wait out the 5 s on a listener thread.
+
 No header in include/, no ABI or wire change.
 
 ---
@@ -60,15 +66,19 @@ No header in include/, no ABI or wire change.
                  break;
              }
          }
-@@ -1207,6 +1211,7 @@
+@@ -1207,6 +1211,11 @@
      {
          RTPSParticipantListener* listener = mp_RTPSParticipant->getListener();
++        // By value: the lease check passes the proxy's own m_guid as partGUID,
++        // and the removal clears the proxy, so partGUID is unknown afterwards
++        // and the entry would stay in the gate for good
++        const GuidPrefix_t removed_prefix = pdata->m_guid.guidPrefix;
          actions_on_remote_participant_removed(pdata, partGUID, reason, listener);
-+        PDPRemovalGate::end(this, partGUID.guidPrefix);
++        PDPRemovalGate::end(this, removed_prefix);
          return true;
      }
  
-@@ -1268,6 +1273,14 @@
+@@ -1268,6 +1277,14 @@
          mp_builtin->tlm_->remove_remote_endpoints(pdata);
      }
  
@@ -83,7 +93,7 @@ No header in include/, no ABI or wire change.
      mp_EDP->removeRemoteEndpoints(pdata);
      removeRemoteEndpoints(pdata);
  
-@@ -1275,8 +1288,6 @@
+@@ -1275,8 +1292,6 @@
      mp_builtin->mp_participantImpl->security_manager().remove_participant(*pdata);
  #endif // if HAVE_SECURITY
  
