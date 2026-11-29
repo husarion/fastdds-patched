@@ -240,18 +240,29 @@ The three bugs, read in each source package:
 
 What the port changed: nothing on Humble (Jazzy's hunks apply at other line numbers; one include block is laid out differently). On Lyrical 0006 patches `BaseReader.cpp`, the removal gate's header sits in `namespace eprosima::fastdds::rtps`, and the gate is released by a copy of `pdata->guid.guidPrefix`. Both keep the released fix 7: the gate is released by a GUID prefix copied before the tear-down, never by `partGUID`. The patches apply to the pristine source package without fuzz, and each `Subject:` line is Jazzy's, since the reproducers and ros2_airlock's e2e 250 read the package changelog for them ("a writer lost by lease is forgotten").
 
-amd64, 2026-11-29, on a 16-thread x86 worker with no build beside the runs. Stock is `2.6.12-1jammy.20261031.123121` and `3.6.2-1resolute.20260728.174239`, the builds the packages are made from:
+amd64, 2026-11-29, on a 16-thread x86 worker with no build beside the runs; two reproducers ran side by side most of the time (a pause run beside one of the older reproducers or beside another pause run, and Humble's first ones beside e2e 250). Stock is `2.6.12-1jammy.20261031.123121` and `3.6.2-1resolute.20260728.174239`, the builds the packages are made from:
 
 | Release | Package | pause_world.sh | pause_wide.sh: the bridge lists / list the bridge, of 12 |
 |---|---|---|---|
-| Humble | stock 2.6.12 | BLIND: 8 blind, 0 split of 8 (1 run) | 0 / 0 at 30 s and at 90 s (1 run) |
+| Humble | stock 2.6.12 | BLIND in 7 runs of 7: 52 pairs blind, 4 split, of 56 | 0 / 0 at 30 s and at 90 s (1 run) |
 | Humble | 0006 and 0007 only (a test build) | WHOLE: 8 of 8 (2 runs of 2) | 12 / 11 for the whole 60 s in 2 runs of 4, 12 / 12 in the other 2 |
-| Humble | `+husarion11` | WHOLE: 8 of 8 (4 runs of 4) | 12 / 12, whole from 1 s on (4 runs of 4) |
-| Lyrical | stock 3.6.2 | BLIND: 8 blind, 0 split of 8 (1 run) | 0 / 0 at 30 s and at 90 s (1 run) |
+| Humble | `+husarion11` | WHOLE in 8 runs of 8: 64 pairs of 64 | 12 / 12, whole from 1 s on (4 runs of 4) |
+| Lyrical | stock 3.6.2 | BLIND in 7 runs of 7: 54 pairs blind, 2 split, of 56 | 0 / 0 at 30 s and at 90 s (1 run) |
 | Lyrical | 0006 and 0007 only (a test build) | WHOLE: 8 of 8 (2 runs of 2) | 12 / 11 for the whole 60 s in 2 runs of 6, 12 / 12 in the other 4 |
-| Lyrical | `+husarion11` | WHOLE: 8 of 8 (4 runs of 4) | 12 / 12, whole from 1 s on (4 runs of 4) |
+| Lyrical | `+husarion11` | WHOLE in 8 runs of 8: 64 pairs of 64 | 12 / 12, whole from 1 s on (4 runs of 4) |
 
-Without 0008 one driver of the twelve stayed blind to the bridge in 4 runs of 10 (Jazzy lost 1 to 9 of twelve in each of five runs), and in none of 8 with it. No stock pair split on either release (Jazzy's `+husarion8` read 1 split of 8), so these runs do not show fix 7 at work on 2.6.12 or 3.6.2: the code is the same and the window is a race, and what the runs do show is that the gate holds nothing up (the `+husarion9` fault would have kept `pause_wide.sh` from ever reading whole). No build without 0006 or without 0007 was made.
+Without 0008 one driver of the twelve stayed blind to the bridge in 4 runs of 10 (Jazzy lost 1 to 9 of twelve in each of five runs), and in none of 8 with it. Stock pairs split on both releases (Humble 4 of 56, Lyrical 2 of 56; Jazzy's `+husarion8` read 1 of 8), so fix 7's window is open on 2.6.12 and 3.6.2 too, and no pair of 64 split with the fixes on either. That is a rate against a rate (at Lyrical's stock rate 64 pairs stay whole by chance about one time in ten), not a trace: the interleave was traced on 2.14.7 only. No build without 0006 or without 0007 was made.
+
+Mixed pairs, one side on the base image's stock library and the other on `+husarion11` (a scratch copy of `pause_inner.sh`; each process's mapped library was read from `/proc/<pid>/maps`):
+
+| Release | Stock side | patched side whole, stock side blind | split |
+|---|---|---|---|
+| Humble | the driver (never stopped) | 30 of 32 | 2 (in one the patched bridge still had the driver's node and publisher) |
+| Humble | the bridge (stopped) | 30 of 32 | 2 |
+| Lyrical | the driver | 24 of 24 | 0 |
+| Lyrical | the bridge | 24 of 24 | 0 |
+
+So fixes 6 and 8 work in the process that carries them, with a stock peer on either side. A pair with one stock process can still split, at about the stock rate on Humble (4 of 64 mixed, 4 of 56 stock). Two of those four had the stock process as the driver, which is never stopped and by the description of fix 7 has no removal racing an announcement; what split them was not traced. A patched process facing a stock peer gets its node list back; it is not protected from the split until the peer carries the fixes too.
 
 The older reproducers on `+husarion11`, same sitting:
 
