@@ -189,6 +189,8 @@ Humble amd64, 2026-11-19, stock `2.6.12-1jammy.20261031.123121` against `+husari
 | stock | CLOSED 101 s after the load | SPLIT at round 2 | WEDGED 6 of 6 | WHOLE 8 of 8 (not affected) | SPLIT (no 0005 on Humble) |
 | `+husarion8` | OPEN after 600 s | WHOLE 0 of 8 | RECOVERED 0 of 6 | WHOLE 8 of 8 | SPLIT, as expected without 0005 |
 
+The v8 release run met the split check's known newcomer listing miss on Jazzy arm64 twice in a row (`split_world.sh` with the package: one round of eight read the uid-10001 newcomer at 9 of 10 publishers, both root reads at 10, nothing stranded, every participant alive, one port file). Jazzy's sources and patches are the same as v7's. Since v8 the check reads a short uid-10001 newcomer a second time, as it always read the root newcomer twice, and calls the round broken only when that read is short again.
+
 ## v7: after a lease ran out between two living processes
 
 Found on a Panther (UGV OS v1.29.0, `+husarion7`) on 2026-11-25: three 25 s `podman pause` cycles of the rosbridge container, and the bridge answered its health check with a node list that had lost the driver. Reproduced on amd64 with two containers sharing an IPC namespace under `robot_shm_only.xml` and `FASTDDS_HOST_ID`, a "driver" node and a "bridge" node, the bridge container paused with `docker pause` (the same cgroup freezer). 2.14.7, 2026-11-27:

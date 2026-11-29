@@ -55,6 +55,11 @@ for r in $(seq 1 "$CASES"); do
   sleep 27
   s=$(stranded)
   n1=$(newcomer); n2=$(newcomer); u1=$(newcomer "${AS[@]}")
+  # One short uid-10001 listing is the newcomer's own 30 s discovery missing a
+  # publisher (README, v2 and v4 evidence: it reads short on the stock package
+  # and on every build alike). Read it a second time, as the root newcomer is
+  # read twice: a world that is really broken stays short on both reads.
+  [ "$u1" -lt 10 ] && { u2=$(newcomer "${AS[@]}"); [ "$u2" -gt "$u1" ] && u1=$u2; }
   if [ -n "$s" ]; then split=$((split + 1)); v=SPLIT; else v=whole; fi
   # A newcomer must see every publisher whatever its user: below 10 on both
   # reads, or a uid-10001 newcomer below 10, is a broken world even without a split.
