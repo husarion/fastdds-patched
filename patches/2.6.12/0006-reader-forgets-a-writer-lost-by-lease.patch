@@ -1,0 +1,56 @@
+From: Husarion <support@husarion.com>
+Subject: [PATCH] RTPSReader: a writer lost by lease is forgotten, so its history comes again
+
+A reader keeps, per remote writer, the highest sequence number it has notified
+(history_state_->history_record). matched_writer_remove() erases that record
+when the writer leaves, but not when its participant was dropped because its
+lease ran out (may_remove_history_record() returned !removed_by_lease). When the
+same writer is matched again, StatefulReader::matched_writer_add() starts the
+new WriterProxy at that sequence number, so the reader's first ACKNACK already
+acknowledges the writer's whole history and a TRANSIENT_LOCAL writer sends
+nothing.
+
+For plain data that only avoids a duplicate. For ROS 2 it loses the graph:
+rmw_fastrtps removes a participant's nodes from its graph cache when the
+participant is dropped (custom_participant_info.hpp, DROPPED_PARTICIPANT ->
+graph_cache.remove_participant()), and the only thing that puts them back is the
+participant's latched ros_discovery_info sample, which the reader has just
+declared seen. So after any lease expiry between two living processes (one of
+them stopped or starved for longer than the 20 s lease, or a link that was down
+that long) both come back with topics, services and data flowing and with the
+other's nodes missing from get_node_names(), until the other side's graph
+changes or one of them restarts.
+
+The record is now erased on every removal, as it already was for a writer that
+left. The new WriterProxy starts at zero, its preemptive ACKNACK has base 0, and
+ReaderProxy::acked_changes_set() already handles that case for a
+TRANSIENT_LOCAL reader ("after losing lease duration") by putting the writer's
+history back in line, on either side: whether or not the writer's side dropped
+the reader too. What changes for an application: a TRANSIENT_LOCAL reader gets
+the writer's kept history again after a lease loss and rediscovery, as a late
+joiner does. VOLATILE readers get nothing more. The persistent readers keep
+their own rule (they never erase), and the builtin PDP reader always removed
+with removed_by_lease false. One function body in a .cpp, no header, ABI or wire
+change.
+
+---
+--- a/src/cpp/rtps/reader/RTPSReader.cpp
++++ b/src/cpp/rtps/reader/RTPSReader.cpp
+@@ -291,9 +291,15 @@
+ }
+ 
+ bool RTPSReader::may_remove_history_record(
+-        bool removed_by_lease)
++        bool /* removed_by_lease */)
+ {
+-    return !removed_by_lease;
++    // A writer lost by lease is forgotten like one that left. Everything the
++    // application derived from it went with the participant (rmw's graph cache
++    // drops its nodes), so when the same writer is matched again the reader
++    // must start from zero and ask for the writer's history: its preemptive
++    // ACKNACK (base 0) makes a TRANSIENT_LOCAL writer send it again. Keeping
++    // the record made the reader acknowledge that history unseen.
++    return true;
+ }
+ 
+ void RTPSReader::remove_persistence_guid(

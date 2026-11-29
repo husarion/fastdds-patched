@@ -1,0 +1,276 @@
+From: Husarion <support@husarion.com>
+Subject: [PATCH] PDP: a participant is not rebuilt while its removal still runs
+
+PDP::remove_remote_participant() takes the proxy out of participant_proxies_
+under the PDP mutex and then runs actions_on_remote_participant_removed()
+without it: unpair the endpoints, unmatch the builtin EDP and PDP endpoints by
+GUID, return the proxy to the pool. A DATA(p) of the same participant that
+PDPListener handles in that window finds no proxy, builds a new one and matches
+its builtin endpoints (assignRemoteEndpoints()), and the rest of the removal
+then unmatches exactly those. What is left is a proxy with no endpoint
+discovery whose lease every received message renews: the two participants never
+see each other's endpoints again (no topics, no services, no data), while a
+third participant sees both. Nothing ends it but a restart of one of them.
+
+The window opens whenever a lease expiry and a DATA(p) of the same participant
+are processed at the same moment, which is what a process does when it runs
+again after being stopped for longer than the lease: its event thread fires the
+overdue lease timer while its listener thread reads the announcements that
+queued up. Traced with a stopped and resumed process on a shared-memory-only
+world: the split runs show "remove begins, create begins, create assigned,
+remove ends" on the resumed side at the last resume.
+
+PDPRemovalGate (a new private header) lists the participants being removed.
+remove_remote_participant() adds the participant in the critical section that
+takes the proxy out of the list and removes it when the tear-down is over.
+PDPListener, which already releases the reader mutex to take the PDP mutex,
+waits there, holding no lock, until the participant is not being removed, and
+checks again with the PDP mutex held, since a removal registers under it. The
+wait is bounded (5 s), after which the change is processed as before. The gate's
+mutex is a leaf and lives outside the PDP class, so no class layout changes.
+
+One more window had to close with it. The removal took the participant's
+changes out of the PDP reader's history after it made the reader forget the
+SPDP writer. A DATA(p) accepted between the two was taken away from the waiting
+listener while the reader's record of it stayed, and since every later DATA(p)
+of a participant carries the same sequence number the reader would have dropped
+them all as duplicates, with no proxy to expire. The history is now cleared
+first.
+
+The removal releases the gate by a copy of the GUID prefix taken before the
+tear-down. PDP::check_remote_participant_liveliness() passes the proxy's own
+m_guid as partGUID, and the tear-down clears the proxy, so released by
+partGUID the participant would stay in the gate for good and every later
+DATA(p) of it would wait out the 5 s on a listener thread.
+
+No header in include/, no ABI or wire change.
+
+---
+--- a/src/cpp/rtps/builtin/discovery/participant/PDP.cpp
++++ b/src/cpp/rtps/builtin/discovery/participant/PDP.cpp
+@@ -32,6 +32,7 @@
+ #include <fastdds/rtps/builtin/discovery/endpoint/EDPSimple.h>
+ #include <fastdds/rtps/builtin/discovery/endpoint/EDPStatic.h>
+ 
++#include <rtps/builtin/discovery/participant/PDPRemovalGate.hpp>
+ #include <rtps/participant/RTPSParticipantImpl.h>
+ 
+ #include <fastdds/rtps/writer/StatelessWriter.h>
+@@ -1035,6 +1036,9 @@
+             {
+                 pdata = *pit;
+                 participant_proxies_.erase(pit);
++                // From here to the end of the tear-down PDPListener must not
++                // build a new proxy for this participant
++                PDPRemovalGate::begin(this, partGUID.guidPrefix);
+                 break;
+             }
+         }
+@@ -1043,7 +1047,12 @@
+     if (nullptr != pdata)
+     {
+         RTPSParticipantListener* listener = mp_RTPSParticipant->getListener();
++        // By value: the lease check passes the proxy's own m_guid as partGUID,
++        // and the removal clears the proxy, so partGUID is unknown afterwards
++        // and the entry would stay in the gate for good
++        const GuidPrefix_t removed_prefix = pdata->m_guid.guidPrefix;
+         actions_on_remote_participant_removed(pdata, partGUID, reason, listener);
++        PDPRemovalGate::end(this, removed_prefix);
+         return true;
+     }
+ 
+@@ -1105,6 +1114,14 @@
+         mp_builtin->tlm_->remove_remote_endpoints(pdata);
+     }
+ 
++    // Before the PDP reader forgets the writer (removeRemoteEndpoints() below):
++    // a DATA(p) the reader takes after that must stay in its history for
++    // PDPListener, which waits for this removal and then builds the proxy from
++    // it. Removed here afterwards, it would leave the reader's record of the
++    // writer behind with no proxy, and every later DATA(p) of the participant,
++    // which carries the same sequence number, would be dropped as a duplicate.
++    builtin_endpoints_->remove_from_pdp_reader_history(pdata->m_key);
++
+     mp_EDP->removeRemoteEndpoints(pdata);
+     removeRemoteEndpoints(pdata);
+ 
+@@ -1112,8 +1129,6 @@
+     mp_builtin->mp_participantImpl->security_manager().remove_participant(*pdata);
+ #endif // if HAVE_SECURITY
+ 
+-    builtin_endpoints_->remove_from_pdp_reader_history(pdata->m_key);
+-
+     if (listener)
+     {
+         std::lock_guard<std::mutex> lock(callback_mtx_);
+--- a/src/cpp/rtps/builtin/discovery/participant/PDPListener.cpp
++++ b/src/cpp/rtps/builtin/discovery/participant/PDPListener.cpp
+@@ -33,8 +33,10 @@
+ 
+ #include <fastdds/core/policy/ParameterList.hpp>
+ #include <rtps/builtin/discovery/participant/PDPEndpoints.hpp>
++#include <rtps/builtin/discovery/participant/PDPRemovalGate.hpp>
+ #include <rtps/participant/RTPSParticipantImpl.h>
+ 
++#include <chrono>
+ #include <mutex>
+ 
+ using ParameterList = eprosima::fastdds::dds::ParameterList;
+@@ -87,7 +89,24 @@
+         // Keep change information on local variables to check consistency later
+         SequenceNumber_t seq_num = change->sequenceNumber;
+         reader->getMutex().unlock();
++        // A removal of this participant that is still running would unmatch the
++        // endpoints of a proxy built now: wait for it to end, holding no lock.
++        // The removal registers under the PDP mutex, so the check is repeated
++        // with that mutex held. Past the deadline the change is processed as
++        // before.
++        auto removal_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
++        PDPRemovalGate::wait(parent_pdp_, guid.guidPrefix, removal_deadline);
+         std::unique_lock<std::recursive_mutex> lock(*parent_pdp_->getMutex());
++        while (PDPRemovalGate::is_removing(parent_pdp_, guid.guidPrefix))
++        {
++            lock.unlock();
++            bool removed = PDPRemovalGate::wait(parent_pdp_, guid.guidPrefix, removal_deadline);
++            lock.lock();
++            if (!removed)
++            {
++                break;
++            }
++        }
+         reader->getMutex().lock();
+ 
+         // If change is not consistent, it will be processed on the thread that has overriten it
+--- /dev/null
++++ b/src/cpp/rtps/builtin/discovery/participant/PDPRemovalGate.hpp
+@@ -0,0 +1,130 @@
++// Copyright 2026 Husarion sp. z o.o.
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++//     http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++/**
++ * @file PDPRemovalGate.hpp
++ */
++
++#ifndef RTPS_BUILTIN_DISCOVERY_PARTICIPANT__PDPREMOVALGATE_HPP_
++#define RTPS_BUILTIN_DISCOVERY_PARTICIPANT__PDPREMOVALGATE_HPP_
++
++#include <algorithm>
++#include <chrono>
++#include <condition_variable>
++#include <mutex>
++#include <utility>
++#include <vector>
++
++#include <fastdds/rtps/common/GuidPrefix_t.hpp>
++
++namespace eprosima {
++namespace fastrtps {
++namespace rtps {
++
++/**
++ * The remote participants a PDP is tearing down right now.
++ *
++ * PDP::remove_remote_participant() takes the proxy out of the list under the
++ * PDP mutex and then unmatches its endpoints without it. A DATA(p) of the same
++ * participant handled in between found no proxy, built a new one and matched
++ * its builtin endpoints, and the rest of the removal then unmatched those by
++ * GUID: the new proxy stayed, kept alive by every message, with no endpoint
++ * discovery, for as long as both processes lived. The removal registers the
++ * participant here in the same critical section that takes the proxy out of
++ * the list, and PDPListener waits for it to leave before it builds a proxy.
++ *
++ * The mutex here is a leaf: nothing else is locked while it is held. It lives
++ * outside the PDP class so that no class layout changes.
++ */
++class PDPRemovalGate
++{
++public:
++
++    static void begin(
++            const void* pdp,
++            const GuidPrefix_t& prefix)
++    {
++        PDPRemovalGate& gate = instance();
++        std::lock_guard<std::mutex> guard(gate.mutex_);
++        gate.removing_.emplace_back(pdp, prefix);
++    }
++
++    static void end(
++            const void* pdp,
++            const GuidPrefix_t& prefix)
++    {
++        PDPRemovalGate& gate = instance();
++        {
++            std::lock_guard<std::mutex> guard(gate.mutex_);
++            auto it = std::find(gate.removing_.begin(), gate.removing_.end(), std::make_pair(pdp, prefix));
++            if (it != gate.removing_.end())
++            {
++                gate.removing_.erase(it);
++            }
++        }
++        gate.cv_.notify_all();
++    }
++
++    static bool is_removing(
++            const void* pdp,
++            const GuidPrefix_t& prefix)
++    {
++        PDPRemovalGate& gate = instance();
++        std::lock_guard<std::mutex> guard(gate.mutex_);
++        return gate.find(pdp, prefix);
++    }
++
++    /**
++     * Wait until the participant is not being removed.
++     * @return false when it still is at the deadline.
++     */
++    static bool wait(
++            const void* pdp,
++            const GuidPrefix_t& prefix,
++            const std::chrono::steady_clock::time_point& deadline)
++    {
++        PDPRemovalGate& gate = instance();
++        std::unique_lock<std::mutex> lock(gate.mutex_);
++        return gate.cv_.wait_until(lock, deadline, [&]()
++                       {
++                           return !gate.find(pdp, prefix);
++                       });
++    }
++
++private:
++
++    static PDPRemovalGate& instance()
++    {
++        // Never destroyed: discovery threads can outlive static destruction.
++        static PDPRemovalGate* gate = new PDPRemovalGate();
++        return *gate;
++    }
++
++    bool find(
++            const void* pdp,
++            const GuidPrefix_t& prefix) const
++    {
++        return removing_.end() != std::find(removing_.begin(), removing_.end(), std::make_pair(pdp, prefix));
++    }
++
++    std::mutex mutex_;
++    std::condition_variable cv_;
++    std::vector<std::pair<const void*, GuidPrefix_t>> removing_;
++};
++
++} // namespace rtps
++} // namespace fastrtps
++} // namespace eprosima
++
++#endif // RTPS_BUILTIN_DISCOVERY_PARTICIPANT__PDPREMOVALGATE_HPP_
