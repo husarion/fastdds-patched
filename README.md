@@ -1,8 +1,8 @@
 # fastdds-patched
 
-Fast DDS as the ROS 2 apt repository ships it, rebuilt from the same source package with four shared-memory transport fixes that upstream does not have yet (the fourth only on Jazzy's Fast DDS 2.14.7, the only version that has that bug), and on Jazzy a fifth change, an opt-in `FASTDDS_HOST_ID` environment variable that pins the host id shared-memory locators carry. Each package is a drop-in replacement for `ros-<distro>-fastrtps` (Humble, Jazzy) or `ros-<distro>-fastdds` (Lyrical) at the exact version our images install, with `+husarion<N>` appended to the version: `+husarion1` in v1 (fix 1), `+husarion4` in v2 (fixes 1 to 3; `+husarion2` and `+husarion3` were unreleased test builds), `+husarion5` in v3 (fixes 1 to 3, with Jazzy moved to Fast DDS 2.14.7, the version the ROS repository ships since its sync of 2026-09-11), `+husarion6` in v4 (fixes 1 to 3 everywhere, fix 4 on Jazzy), `+husarion7` in v5 (adds fix 5, the `FASTDDS_HOST_ID` override, on Jazzy), `+husarion8` in v6 (Humble follows the ROS repository's rebuild of 2.6.12 of 2026-10-31; the patches do not change), `+husarion10` in v7 (adds fixes 6, 7 and 8 on Jazzy: three discovery bugs, in no transport, that keep living processes apart after a participant lease ran out between them; `+husarion9` was an unreleased build of 6 and 7 whose fix 7 held up discovery in any world of more than a few participants, see fix 7).
+Fast DDS as the ROS 2 apt repository ships it, rebuilt from the same source package with four shared-memory transport fixes that upstream does not have yet (the fourth only on Jazzy's Fast DDS 2.14.7, the only version that has that bug), on Jazzy a fifth change, an opt-in `FASTDDS_HOST_ID` environment variable that pins the host id shared-memory locators carry, and three discovery fixes (6 to 8) on every distro. Each package is a drop-in replacement for `ros-<distro>-fastrtps` (Humble, Jazzy) or `ros-<distro>-fastdds` (Lyrical) at the exact version our images install, with `+husarion<N>` appended to the version: `+husarion1` in v1 (fix 1), `+husarion4` in v2 (fixes 1 to 3; `+husarion2` and `+husarion3` were unreleased test builds), `+husarion5` in v3 (fixes 1 to 3, with Jazzy moved to Fast DDS 2.14.7, the version the ROS repository ships since its sync of 2026-09-11), `+husarion6` in v4 (fixes 1 to 3 everywhere, fix 4 on Jazzy), `+husarion7` in v5 (adds fix 5, the `FASTDDS_HOST_ID` override, on Jazzy), `+husarion8` in v6 (Humble follows the ROS repository's rebuild of 2.6.12 of 2026-10-31; the patches do not change), `+husarion10` in v7 (adds fixes 6, 7 and 8 on Jazzy: three discovery bugs, in no transport, that keep living processes apart after a participant lease ran out between them; `+husarion9` was an unreleased build of 6 and 7 whose fix 7 held up discovery in any world of more than a few participants, see fix 7), `+husarion11` in v8 (fixes 6, 7 and 8 on Humble's 2.6.12 and Lyrical's 3.6.2 too; Jazzy's patches do not change).
 
-The first three bugs hit a host whose ROS processes share one shared-memory world and one of them dies uncleanly (SIGKILL, OOM, a crash). The fourth needs no death: it cuts large messages short whenever a profile allows shared-memory messages above 64 KiB. Fixes 6 and 7 need no death either: a process that was stopped or starved for longer than the 20 s participant lease is enough. Fixes 1 to 5 are inside private headers and fixes 6 and 7 inside three `.cpp` files and one new private header: the library's ABI, the wire format and the shared-memory layout do not change, so patched and unpatched processes can share a world (each fix protects the processes that carry it).
+The first three bugs hit a host whose ROS processes share one shared-memory world and one of them dies uncleanly (SIGKILL, OOM, a crash). The fourth needs no death: it cuts large messages short whenever a profile allows shared-memory messages above 64 KiB. Fixes 6 to 8 need no death either: a process that was stopped or starved for longer than the 20 s participant lease is enough. Fixes 1 to 5 are inside private headers and fixes 6 to 8 inside four `.cpp` files and one new private header: the library's ABI, the wire format and the shared-memory layout do not change, so patched and unpatched processes can share a world (each fix protects the processes that carry it).
 
 ## 1. A regenerated listener keeps its old slot (the closed world, v1)
 
@@ -60,7 +60,7 @@ Fast DDS computes a 16-bit host id once per process (`Host::Host()` in `src/cpp/
 
 `0005` reads `FASTDDS_HOST_ID` in `Host::Host()`: when it parses with `strtoul` (base 0: decimal, `0x` hex, `0` octal) as 0 to 0xFFFF, that is the host id; unset, empty or unparsable (a warning in the log), the id is the address hash exactly as before. It is opt in and has no default on purpose: a fixed id everywhere would let shared-memory-plus-UDP participants on two different hosts accept each other's shared-memory locators. A deployment sets one value per host in every process that shares its `/dev/shm`. `Host::instance()` is the only source of the id for shared-memory locators and GUID prefixes; the one other computation, `RTPSDomain::createParticipant()`'s hash of the addresses plus `metatraffic_external_unicast_locators`, only renames the GUID prefix of a participant configured with external locators and stays as upstream has it. Humble and Lyrical have the same code but are not rebuilt with it yet: only Jazzy runs on the robots that need it.
 
-## 6. A reader acknowledges the history of a writer it lost by lease (the blind node list, v7, Jazzy only)
+## 6. A reader acknowledges the history of a writer it lost by lease (the blind node list, v7 on Jazzy, v8 on Humble and Lyrical)
 
 A reader keeps, per remote writer, the highest sequence number it has notified. `matched_writer_remove()` erases that record when the writer leaves, but keeps it when the writer's participant was dropped because its lease ran out (`RTPSReader::may_remove_history_record()` returned `!removed_by_lease`). When the same writer is matched again, the new `WriterProxy` starts at that number, the reader's first ACKNACK acknowledges the writer's whole history, and a TRANSIENT_LOCAL writer sends nothing.
 
@@ -68,9 +68,9 @@ For ROS 2 that loses the graph. `rmw_fastrtps` removes a participant's nodes fro
 
 `0006` erases the record on every removal, as it already was for a writer that left. The new `WriterProxy` starts at zero and sends a preemptive ACKNACK with base 0, which `ReaderProxy::acked_changes_set()` already answers for a TRANSIENT_LOCAL reader by putting the writer's history back in line, whether or not the writer's side had dropped the reader too. What an application sees: after a lease loss and rediscovery a TRANSIENT_LOCAL reader gets the writer's kept history again, as a late joiner does (one `/robot_description`, one `/tf_static`, one latched state). VOLATILE readers get nothing more, persistent readers keep their own rule.
 
-## 7. A participant is rebuilt while its removal still runs (the pair that never meets again, v7, Jazzy only)
+## 7. A participant is rebuilt while its removal still runs (the pair that never meets again, v7 on Jazzy, v8 on Humble and Lyrical)
 
-`PDP::remove_remote_participant()` takes the proxy out of the participant list under the PDP mutex and then tears it down without the mutex: it unmatches the builtin discovery endpoints by GUID and returns the proxy to the pool. A `DATA(p)` of the same participant handled in that window finds no proxy, builds a new one and matches its builtin endpoints, and the rest of the removal unmatches exactly those. What is left is a proxy without endpoint discovery whose lease every received message renews: the two participants never see each other's endpoints again (no topics, no services, no data in either direction) while any third participant sees both, and nothing ends it but a restart of one of them. Upstream has the same code on 2.14.x, 3.x and master (2026-11-27).
+`PDP::remove_remote_participant()` takes the proxy out of the participant list under the PDP mutex and then tears it down without the mutex: it unmatches the builtin discovery endpoints by GUID and returns the proxy to the pool. A `DATA(p)` of the same participant handled in that window finds no proxy, builds a new one and matches its builtin endpoints, and the rest of the removal unmatches exactly those. What is left is a proxy without endpoint discovery whose lease every received message renews: the two participants never see each other's endpoints again (no topics, no services, no data in either direction) while any third participant sees both, and nothing ends it but a restart of one of them. Upstream has the same code on 2.14.x, 3.x and master (2026-11-27), and 2.6.12 has it too.
 
 The window opens when a lease expiry and a `DATA(p)` of the same participant are processed at the same moment, which is what a process does when it runs again after more than the lease: its event thread fires the overdue lease timer while a listener thread reads the announcements that queued up. With three 25 s stops 1 s apart it split about one pair in six. Traced with prints around both: the two split runs of 22 traced show "remove begins, create begins, create assigned, remove ends" on the resumed side at the last resume; 19 of the 20 whole ones show every removal end before the next create begins (one whole run had the interleave somewhere and ended whole; its log was not kept, and an interleave at an earlier resume is undone by the next lease expiry).
 
@@ -78,7 +78,7 @@ The window opens when a lease expiry and a `DATA(p)` of the same participant are
 
 The removal releases the gate by a copy of the participant's GUID prefix taken before the tear-down. The first build (`+husarion9`, unreleased) released it by the `partGUID` argument, and the lease check passes the proxy's own `m_guid` there, which the tear-down clears: no participant removed by lease ever left the gate, and every later first `DATA(p)` of it held a listener thread for the full 5 s, with the receiver's lock. A pair lives with that (every pair run of v7 read it whole). A world does not: a resumed process that removed a dozen participants works through their announcements at one per 5 s, hears nothing else on that port meanwhile, the leases it had just renewed run out again, and its node list and topic list never settle. Found on a Panther on 2026-11-28 (5 rounds of three 25 s pauses of the rosbridge container with `+husarion9` in the driver and the bridge: 2 blind, with different partial node lists, 3 whole), reproduced with `repro/pause_wide.sh` and with the robot's rosbridge image in a world of 17 participants (the gdb reading is under v7's evidence). Not explained: the robot's three whole rounds; on amd64 that build never read whole (one `pause_wide.sh` run, one round with the rosbridge image).
 
-## 8. A heartbeat that comes before the initial ACKNACK cancels it (the one-sided blind node list, v7, Jazzy only)
+## 8. A heartbeat that comes before the initial ACKNACK cancels it (the one-sided blind node list, v7 on Jazzy, v8 on Humble and Lyrical)
 
 Fix 6 relies on the new `WriterProxy`'s initial ACKNACK (base 0) to make a writer that still holds the reader as up to date put its history back in line. `WriterProxy::perform_initial_ack_nack()` sends it from a 70 ms timer and only while no heartbeat has come. When a heartbeat of that writer arrives first, the reader answers it with a request for the sequence numbers it misses, the writer takes them as acknowledged (`ReaderProxy::requested_changes_set()` has no change for this reader at or below its low mark) and sends neither data nor GAP, on every later heartbeat too.
 
@@ -226,6 +226,51 @@ A second robot run the same afternoon (six rounds, reads at 5, 30 and 60 s, stop
 
 How a process gets stopped for 20 s outside a test: nothing in UGV OS pauses a container (no `podman pause`, no freezer, no SIGSTOP in the image or in the Cockpit agent), so on a robot's shared-memory world it takes a debugger, a `podman pause` by hand or a process starved that long. Fix 6 also covers the common case that needs no stop: two hosts on a link that was down for longer than the lease.
 
+## v8: the discovery fixes on Humble and Lyrical
+
+v7 left Humble and Lyrical on fixes 1 to 3, and both lose the node list the same way: `pause_world.sh` and `pause_wide.sh` read their stock packages blind, and ros2_airlock's fleet half on Humble and on Lyrical never listed a peer again after a lease loss. v8 carries 0006, 0007 and 0008 to `patches/2.6.12/` and `patches/3.6.2/` under the same numbers (a patch file's number is its fix number, so both directories go from 0003 to 0006; fix 4 is a 2.14.x bug and fix 5 stays a Jazzy change). Every package becomes `+husarion11`; `patches/2.14.7/` does not change.
+
+The three bugs, read in each source package:
+
+| Fix | Humble, Fast DDS 2.6.12 | Lyrical, Fast DDS 3.6.2 |
+|---|---|---|
+| 6 | `RTPSReader::may_remove_history_record()` returns `!removed_by_lease`, `StatefulReader::matched_writer_add()` starts the new proxy at `get_last_notified()`: the same code as 2.14.7 | the same rule, moved to `BaseReader::may_remove_history_record()` (`src/cpp/rtps/reader/BaseReader.cpp`) |
+| 7 | `PDP::remove_remote_participant()` erases the proxy under the PDP mutex and runs `actions_on_remote_participant_removed()` without it; `PDPListener` builds a proxy for a `DATA(p)` that finds none; the PDP reader's history is cleared after `removeRemoteEndpoints()`; the lease check passes `remote_participant->m_guid` | the same four, with the proxy's GUID named `guid` and `typelookup_manager_` in place of `tlm_` |
+| 8 | `perform_initial_ack_nack()` sends only while `0 == last_heartbeat_count_`, and `process_heartbeat()` answers a first heartbeat from its own timer; the writer's side (`ReaderProxy::acked_changes_set()` with its "after losing lease duration" case, `requested_changes_set()`) is the same | the same in both functions, with the `state_` check 2.14.7 has |
+
+What the port changed: nothing on Humble (Jazzy's hunks apply at other line numbers; one include block is laid out differently). On Lyrical 0006 patches `BaseReader.cpp`, the removal gate's header sits in `namespace eprosima::fastdds::rtps`, and the gate is released by a copy of `pdata->guid.guidPrefix`. Both keep the released fix 7: the gate is released by a GUID prefix copied before the tear-down, never by `partGUID`. The patches apply to the pristine source package without fuzz, and each `Subject:` line is Jazzy's, since the reproducers and ros2_airlock's e2e 250 read the package changelog for them ("a writer lost by lease is forgotten").
+
+amd64, 2026-11-29, on a 16-thread x86 worker with no build beside the runs. Stock is `2.6.12-1jammy.20261031.123121` and `3.6.2-1resolute.20260728.174239`, the builds the packages are made from:
+
+| Release | Package | pause_world.sh | pause_wide.sh: the bridge lists / list the bridge, of 12 |
+|---|---|---|---|
+| Humble | stock 2.6.12 | BLIND: 8 blind, 0 split of 8 (1 run) | 0 / 0 at 30 s and at 90 s (1 run) |
+| Humble | 0006 and 0007 only (a test build) | WHOLE: 8 of 8 (2 runs of 2) | 12 / 11 for the whole 60 s in 2 runs of 4, 12 / 12 in the other 2 |
+| Humble | `+husarion11` | WHOLE: 8 of 8 (4 runs of 4) | 12 / 12, whole from 1 s on (4 runs of 4) |
+| Lyrical | stock 3.6.2 | BLIND: 8 blind, 0 split of 8 (1 run) | 0 / 0 at 30 s and at 90 s (1 run) |
+| Lyrical | 0006 and 0007 only (a test build) | WHOLE: 8 of 8 (2 runs of 2) | 12 / 11 for the whole 60 s in 2 runs of 6, 12 / 12 in the other 4 |
+| Lyrical | `+husarion11` | WHOLE: 8 of 8 (4 runs of 4) | 12 / 12, whole from 1 s on (4 runs of 4) |
+
+Without 0008 one driver of the twelve stayed blind to the bridge in 4 runs of 10 (Jazzy lost 1 to 9 of twelve in each of five runs), and in none of 8 with it. No stock pair split on either release (Jazzy's `+husarion8` read 1 split of 8), so these runs do not show fix 7 at work on 2.6.12 or 3.6.2: the code is the same and the window is a race, and what the runs do show is that the gate holds nothing up (the `+husarion9` fault would have kept `pause_wide.sh` from ever reading whole). No build without 0006 or without 0007 was made.
+
+The older reproducers on `+husarion11`, same sitting:
+
+| Release | closed_world.sh | split_world.sh | blocked_sender.sh | large_message.sh | host_id.sh |
+|---|---|---|---|---|---|
+| Humble | OPEN after 600 s | WHOLE 0 of 8 | RECOVERED 0 of 6 | WHOLE 8 of 8 | SPLIT, as expected without 0005 |
+| Lyrical | OPEN after 600 s | WHOLE 0 of 8 | RECOVERED 0 of 6 | WHOLE 8 of 8 | SPLIT, as expected without 0005 |
+
+ros2_airlock's `testbed/e2e/250_fleet_lease_loss_heals.sh` (main `ae87bc8d`: one fleet half over Fast DDS, its only peer stopped three times for 25 s, the half's node list must hold the peer again within 30 s of the last resume, with the half's participant rebuild off) in that commit's image, built on `husarion/ros:<distro>-ros-base-20261128`, which carries `+husarion10`, and in the same image with `+husarion11` installed over it:
+
+| Release | `+husarion10` (the test's skip taken out) | `+husarion11` |
+|---|---|---|
+| Humble | FAIL 2 of 2: `foreign_nodes` 0, `foreign_endpoints` 3 | PASS 2 of 2 |
+| Lyrical | FAIL 2 of 2: `foreign_nodes` 0, `foreign_endpoints` 3 | PASS 2 of 2 |
+
+With `+husarion11` the test switches itself on by the changelog line, so its entries in `expected_skips.humble` and `expected_skips.lyrical` are stale and the suite's runner counts the passing test as a failure until they are removed.
+
+Not run for v8: arm64 (the release workflow builds and runs every reproducer on its native runners), Jazzy (same sources and patches as v7, new suffix), `restart_world.sh`, and a robot. `archive.ubuntu.com` did not answer on 2026-11-29, so the build and reproducer containers reached Ubuntu's archive through a mirror under the same host name; the ROS repository, the source packages and apt's signature checks were as always.
+
 ## Every process needs it
 
 A single unpatched process in the shared-memory world keeps writing into its stale slot (fix 1), resets a dead owner's port mutex without the file lock (fix 2), can spin in the recovery loop (fix 3) or cuts its own large messages short (fix 4), so the world stays exposed. Fixes 6, 7 and 8 work in the process that carries them: a patched process gets its own node list and its own endpoint discovery back after a lease loss, an unpatched peer of it does not. Install the package in every image whose processes share the robot's `/dev/shm` world: the driver, rosbridge, cameras, the airlock halves and anything else, including the `ros2` CLI that runs inside those containers.
@@ -262,7 +307,7 @@ For a private repository, the download needs a read token passed as a BuildKit s
 ## Building and testing locally
 
 ```bash
-./build.sh jazzy                                   # out/jazzy/ros-jazzy-fastrtps_<ver>+husarion10_<arch>.deb
+./build.sh jazzy                                   # out/jazzy/ros-jazzy-fastrtps_<ver>+husarion11_<arch>.deb
 repro/closed_world.sh jazzy                        # stock: the world must close (exit 0)
 repro/closed_world.sh jazzy out/jazzy/*.deb        # patched: it must stay open (exit 0)
 repro/split_world.sh jazzy                         # stock: the world must split within 48 rounds (exit 0)
@@ -288,4 +333,4 @@ Each reproducer reads the expected verdict from the package changelog (the subje
 
 ## When to drop this
 
-When upstream ships the fix and it reaches the ROS apt repository for a distro, stop installing the package for that distro and remove its row from `distros.env`. The upstream reports: not filed yet (drafts in `upstream/`). Fast DDS 2.14.7 does not fix any of the four, and has no host id override. Fixes 6 and 7 are not reported either; the code they change is the same on upstream's 2.14.x, 3.2.x and master branches as of 2026-11-27.
+When upstream ships the fix and it reaches the ROS apt repository for a distro, stop installing the package for that distro and remove its row from `distros.env`. The upstream reports: not filed yet (drafts in `upstream/`). Fast DDS 2.14.7 does not fix any of the four, and has no host id override. Fixes 6 to 8 are not reported either; the code they change is the same on upstream's 2.14.x, 3.2.x and master branches as of 2026-11-27.
