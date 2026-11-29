@@ -1,0 +1,68 @@
+From: Husarion <support@husarion.com>
+Subject: [PATCH] WriterProxy: the initial ACKNACK goes out before the answer to a first heartbeat
+
+A reliable reader announces a new WriterProxy with an initial ACKNACK (base 0,
+empty set). For a writer that still holds this reader as matched and up to
+date, that ACKNACK is the only thing that puts its history back in line for
+the reader (ReaderProxy::acked_changes_set(), the "after losing lease
+duration" case). WriterProxy::perform_initial_ack_nack() sends it from a timer
+(initialAcknackDelay, 70 ms) and only while no heartbeat has come. When a
+heartbeat of the writer arrives first, the initial ACKNACK is never sent: the
+reader answers the heartbeat with an ACKNACK that asks for the sequence
+numbers it misses, the writer takes those as acknowledged long ago
+(ReaderProxy::requested_changes_set() finds no change for the reader and the
+number is not above its low mark), and it sends neither the data nor a GAP.
+The reader asks again on every later heartbeat, for good.
+
+This is the state of two living participants after only one of them lost the
+other by lease: the reader's side dropped the writer's participant and builds
+a new WriterProxy on rediscovery, the writer's side kept its ReaderProxy. A
+pair of processes did not show it (every pair run came back whole). A world
+does. Twelve never-stopped participants and one stopped three times for 25 s:
+1 to 9 of the twelve never got the stopped participant's latched
+ros_discovery_info sample again (five runs), so its node stayed out of their
+ROS node lists. Traced on the readers: every one of the twelve took a first
+heartbeat (first 11, last 11) on a WriterProxy that started from zero and
+skipped the initial ACKNACK; the ones that ended blind stayed at sequence
+number 10, the others got number 11. Why the stopped process's writer kept
+some ReaderProxies and not others was not traced. By the code, its listener
+threads renew a lease from the messages that queued up before its event
+thread gets to that participant's overdue lease check, so it removes only
+some of the twelve, and its writer sends heartbeats at once to the readers of
+the ones it did remove and has matched again.
+
+The first heartbeat for a WriterProxy that starts from zero, on a reader that
+is not VOLATILE, now sends the initial ACKNACK right there. The answer to the
+heartbeat leaves later from its own timer, so the writer reads the two in
+order: it puts its history back in line, then serves the request. A writer
+that already has the history in line for this reader (a late joiner) reads an
+ACKNACK it would have got from the timer anyway. Readers on the same process
+as the writer and data-sharing readers are left as they were. One block in a
+.cpp, no header, ABI or wire change; the fix works in the reader's process,
+with any writer.
+
+---
+--- a/src/cpp/rtps/reader/WriterProxy.cpp
++++ b/src/cpp/rtps/reader/WriterProxy.cpp
+@@ -576,6 +576,21 @@
+     assert_liveliness = false;
+     if (state_ != StateCode::STOPPED && last_heartbeat_count_ < count)
+     {
++        // The first heartbeat for a proxy that starts from zero on a reader
++        // that wants the writer's history: say so before answering it. The
++        // initial ACKNACK (base 0) is what makes a writer that still holds
++        // this reader as up to date put its history back in line, and
++        // perform_initial_ack_nack() skips it once a heartbeat has come. The
++        // answer to this heartbeat then asks for sequence numbers the writer
++        // takes as acknowledged, and it neither sends them nor a GAP. Sent
++        // here, the initial ACKNACK reaches the writer before that answer.
++        if (0 == last_heartbeat_count_ && !is_on_same_process_ && !is_datasharing_writer_ &&
++                SequenceNumber_t() == changes_from_writer_low_mark_ &&
++                VOLATILE != reader_->getAttributes().durabilityKind)
++        {
++            reader_->send_acknack(this, SequenceNumberSet_t(SequenceNumber_t(0, 0)), this, false);
++        }
++
+         // If it is the first heartbeat message, we can try to cancel initial ack.
+         // TODO: This timer cancelling should be checked if needed with the liveliness implementation.
+         // To keep PARTICIPANT_DROPPED event we should add an explicit participant_liveliness QoS.
