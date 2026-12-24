@@ -15,6 +15,7 @@
 # its images were built at different times. mix_libs() reports which build each
 # given process mapped.
 name="ros-$DISTRO-$PKG"
+. /repro/snapshots.sh || return 1   # apt sees the dated mirrors only
 MIX_LD=""
 if ls /pkg/*.deb >/dev/null 2>&1; then
   dpkg -i /pkg/*.deb >/dev/null 2>&1 || { echo "dpkg -i failed"; return 1; }
