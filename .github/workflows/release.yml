@@ -9,6 +9,8 @@
 # race: a stock round splits about one time in three, so the stock run stops at
 # its first split and allows up to 48 rounds; the patched run must stay whole
 # in all of its 8 (repro/split_world.sh has the numbers).
+# The test of the readers' sample pool is an exception: the patched package has to
+# pass it, the stock result is only reported.
 name: release
 on:
   push:
@@ -56,6 +58,12 @@ jobs:
         run: repro/pause_wide.sh ${{ matrix.distro }}
       - name: The patched package brings the whole world back and keeps it
         run: repro/pause_wide.sh ${{ matrix.distro }} out/*.deb
+      # Reported only: a release does not depend on what the stock package does here
+      - name: The stock package's readers lose a pool entry with every discarded sample (reported, does not stop the release)
+        continue-on-error: true
+        run: repro/reader_pool.sh ${{ matrix.distro }}
+      - name: The patched package's readers give them back and keep working
+        run: repro/reader_pool.sh ${{ matrix.distro }} out/*.deb
       - uses: actions/upload-artifact@v4
         with:
           name: deb-${{ matrix.distro }}-${{ matrix.runner }}
