@@ -11,11 +11,13 @@ life. When the discards have used them up it has only the few it still holds
 that leaves reserve_cache() without a change, the sample is refused and asked
 for again and again.
 
-Seen on a robot: a reliable depth-4 /tf reader fell into a standing resend
-state about 17 minutes after it was opened. Read from the live process in that
-state: 5001 changes allocated, 0 free, 4 in the history, 4997 orphaned. A
-probe against the stock behaviour orphans exactly one change per discarded
-sample. Not only reliable readers: a best-effort reader orphans them as well.
+Seen on a robot with Fast DDS 2.14.7: a reliable depth-4 /tf reader fell into
+a standing resend state about 17 minutes after it was opened. Read from the
+live process in that state: 5001 changes allocated, 0 free, 4 in the history,
+4997 orphaned. A probe against the stock behaviour of 2.14.7 orphans exactly
+one change per discarded sample (none on a reliable reader when the sample
+came in fragments). Not only reliable readers: a best-effort reader orphans
+them as well.
 
 StatefulReader::change_received() already looked for a discarded change, but
 only for a sample that is not fully assembled. It now looks for every change:
@@ -34,10 +36,12 @@ nothing else holds a pointer to it. The search compares pointers from the end
 of the history, where a sample that has just arrived is stored; it does not
 rely on the history's order.
 
-Callers checked, by reading and with a probe: whole samples, samples in
-fragments, intraprocess delivery and data sharing, each reliable and best
-effort except fragments (reliable only). Two .cpp files, no header, ABI or
-wire change.
+Callers checked by reading: whole samples, samples in fragments, intraprocess
+delivery and data sharing. repro/reader_pool.sh runs whole samples (reliable
+and best effort), fragments and intraprocess delivery (both reliable) on this
+version. Data sharing was run with a probe on 2.14.7 only.
+
+Two .cpp files, no header, ABI or wire change.
 
 Not covered, by reading only: a topic WITH keys whose sample comes in
 fragments. completed_change_keep_last() has the same "return true"; that
