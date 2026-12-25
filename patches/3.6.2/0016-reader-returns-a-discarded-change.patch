@@ -1,0 +1,206 @@
+From: Husarion <support@husarion.com>
+Subject: [PATCH] Readers: a sample the KEEP_LAST history discards goes back to the pools
+
+A KEEP_LAST reader whose instance is full discards a sample with an older
+source timestamp than the oldest it keeps: received_change_keep_last() in
+DataReaderHistory.cpp returns true without storing the change. For the readers
+true means "stored", so nobody gives the CacheChange_t and its payload back to
+their pools. With the default max_samples the reader has 5001 changes for its
+life. When the discards have used them up it has only the few it still holds
+(4 for depth 4): enough in calm, but the next gap that holds more samples than
+that leaves reserve_cache() without a change, the sample is refused and asked
+for again and again.
+
+Seen on a robot: a reliable depth-4 /tf reader fell into a standing resend
+state about 17 minutes after it was opened. Read from the live process in that
+state: 5001 changes allocated, 0 free, 4 in the history, 4997 orphaned. A
+probe against the stock behaviour orphans exactly one change per discarded
+sample. Not only reliable readers: a best-effort reader orphans them as well.
+
+StatefulReader::change_received() already looked for a discarded change, but
+only for a sample that is not fully assembled. It now looks for every change:
+one that is not in the history is set as irrelevant, so its sequence number
+counts as received and is not asked for again, and false makes the caller give
+change and payload back. StatelessReader::change_received() does the same; it
+still records the sequence number and reports lost samples, but no longer
+counts a discarded sample as unread or offers it to the listener.
+
+process_data_msg() returned false after giving a change back, which tells
+intraprocess delivery and the data-sharing listener to offer it again. It now
+returns true when the sequence number counts as received.
+
+No double release: only a change that is not in the history is given back, and
+nothing else holds a pointer to it. The search compares pointers from the end
+of the history, where a sample that has just arrived is stored; it does not
+rely on the history's order.
+
+Callers checked, by reading and with a probe: whole samples, samples in
+fragments, intraprocess delivery and data sharing, each reliable and best
+effort except fragments (reliable only). Two .cpp files, no header, ABI or
+wire change.
+
+Not covered, by reading only: a topic WITH keys whose sample comes in
+fragments. completed_change_keep_last() has the same "return true"; that
+change stays in the reader's history without an instance. Topics without keys
+do not take that path.
+
+---
+--- a/src/cpp/rtps/reader/StatefulReader.cpp
++++ b/src/cpp/rtps/reader/StatefulReader.cpp
+@@ -97,6 +97,24 @@ static inline void send_ack_if_datasharing(
+     }
+ }
+ 
++/**
++ * Whether a change is in the history. A change that has just been added is at its end or close to it.
++ */
++static inline bool history_holds(
++        ReaderHistory* history,
++        const CacheChange_t* change)
++{
++    History::iterator it = history->changesEnd();
++    while (it != history->changesBegin())
++    {
++        if (*--it == change)
++        {
++            return true;
++        }
++    }
++    return false;
++}
++
+ StatefulReader::~StatefulReader()
+ {
+     EPROSIMA_LOG_INFO(RTPS_READER, "StatefulReader destructor.");
+@@ -688,7 +706,8 @@ bool StatefulReader::process_data_msg(
+                     change_to_add->serializedPayload.payload_owner->release_payload(change_to_add->serializedPayload);
+                 }
+                 change_pool_->release_cache(change_to_add);
+-                return false;
++                // A change that was discarded is processed: it counts as received
++                return pWP != nullptr && pWP->change_was_received(change->sequenceNumber);
+             }
+         }
+ 
+@@ -1170,22 +1189,19 @@ bool StatefulReader::change_received(
+ 
+         bool ret = true;
+ 
+-        if (a_change->is_fully_assembled())
++        /* Search if the change was stored, because it may have been discarded due to being older and KEEP_LAST policy.
++         * In this case it is set as irrelevant, so it is not asked for again, and false makes the caller give the change
++         * and its payload back to their pools. Nobody else would: the history does not know the change.
++         */
++        if (!history_holds(history_, a_change))
+         {
+-            ret = prox->received_change_set(a_change->sequenceNumber);
++            prox->irrelevant_change_set(a_change->sequenceNumber);
++            send_ack_if_datasharing(this, history_, prox, a_change->sequenceNumber);
++            ret = false;
+         }
+-        else
++        else if (a_change->is_fully_assembled())
+         {
+-            /* Search if the first fragment was stored, because it may have been discarded due to being older and KEEP_LAST
+-             * policy. In this case this samples should be set as irrelevant.
+-             */
+-            if (history_->changesEnd() == history_->find_change(a_change))
+-            {
+-                prox->irrelevant_change_set(a_change->sequenceNumber);
+-                send_ack_if_datasharing(this, history_, prox, a_change->sequenceNumber);
+-                ret = false;
+-
+-            }
++            ret = prox->received_change_set(a_change->sequenceNumber);
+         }
+ 
+         Time_t::now(a_change->reader_info.receptionTimestamp);
+--- a/src/cpp/rtps/reader/StatelessReader.cpp
++++ b/src/cpp/rtps/reader/StatelessReader.cpp
+@@ -49,6 +49,24 @@ namespace rtps {
+ 
+ using BaseReader = eprosima::fastdds::rtps::BaseReader;
+ 
++/**
++ * Whether a change is in the history. A change that has just been added is at its end or close to it.
++ */
++static inline bool history_holds(
++        ReaderHistory* history,
++        const CacheChange_t* change)
++{
++    History::iterator it = history->changesEnd();
++    while (it != history->changesBegin())
++    {
++        if (*--it == change)
++        {
++            return true;
++        }
++    }
++    return false;
++}
++
+ StatelessReader::~StatelessReader()
+ {
+     EPROSIMA_LOG_INFO(RTPS_READER, "Removing reader " << m_guid);
+@@ -373,6 +391,8 @@ bool StatelessReader::change_received(
+             auto payload_length = change->serializedPayload.length;
+             auto guid = change->writerGUID;
+             auto seq = change->sequenceNumber;
++            // The history may have discarded the change, due to being older and KEEP_LAST policy
++            const bool stored = history_holds(history_, change);
+ 
+             Time_t::now(change->reader_info.receptionTimestamp);
+             SequenceNumber_t previous_seq{ 0, 0 };
+@@ -380,7 +400,10 @@ bool StatelessReader::change_received(
+             {
+                 previous_seq = update_last_notified(change->writerGUID, change->sequenceNumber);
+             }
+-            ++total_unread_;
++            if (stored)
++            {
++                ++total_unread_;
++            }
+ 
+ 
+             // Statistics callback is called with the original writer GUID if it is set
+@@ -404,12 +427,15 @@ bool StatelessReader::change_received(
+                     }
+                 }
+ 
+-                // WARNING! These methods could destroy the change
+-                bool notify_single = false;
+-                listener->on_data_available(this, guid, seq, seq, notify_single);
+-                if (notify_single)
++                if (stored)
+                 {
+-                    listener->on_new_cache_change_added(this, change);
++                    // WARNING! These methods could destroy the change
++                    bool notify_single = false;
++                    listener->on_data_available(this, guid, seq, seq, notify_single);
++                    if (notify_single)
++                    {
++                        listener->on_new_cache_change_added(this, change);
++                    }
+                 }
+             }
+ 
+@@ -418,7 +444,8 @@ bool StatelessReader::change_received(
+             // statistics callback
+             on_subscribe_throughput(payload_length);
+ 
+-            return true;
++            // A change that was not stored goes back to the pools in the caller
++            return stored;
+         }
+     }
+ 
+@@ -701,7 +728,8 @@ bool StatelessReader::process_data_msg(
+                     change_to_add->serializedPayload.payload_owner->release_payload(change_to_add->serializedPayload);
+                 }
+                 change_pool_->release_cache(change_to_add);
+-                return false;
++                // A change that was discarded is processed: it counts as received
++                return thereIsUpperRecordOf(change->writerGUID, change->sequenceNumber);
+             }
+         }
+     }
