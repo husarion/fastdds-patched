@@ -9,9 +9,9 @@ export ROS_DOMAIN_ID=77 RMW_IMPLEMENTATION=rmw_fastrtps_cpp
 export FASTRTPS_DEFAULT_PROFILES_FILE=/repro/shm_only.xml FASTDDS_DEFAULT_PROFILES_FILE=/repro/shm_only.xml
 port_file() { ls /dev/shm/fast*_port"$((7400 + 250 * ROS_DOMAIN_ID))" 2>/dev/null | grep -v '_el$\|_sl$\|mutex' | head -1; }
 pub() { ros2 topic pub -r 2 "/$1" std_msgs/msg/String "{data: $1}" >/dev/null 2>&1 & echo $!; }
-sees_b() { timeout -s INT -k 5 40 ros2 topic list --no-daemon --spin-time 3 2>/dev/null | grep -qx /b; }
+. /repro/newcomer.sh   # sees <topic>
 A=$(pub a); sleep 3; B=$(pub b); sleep 3; C=$(pub c); sleep 5
-sees_b || { echo "VERDICT: SETUP (a newcomer does not see /b in the healthy world)"; exit 1; }
+sees /b || { echo "VERDICT: SETUP (a newcomer does not see /b in the healthy world)"; exit 1; }
 echo "healthy world: a newcomer sees /b"
 kill -9 "$A"; sleep 8
 P=$(pub p); sleep 5
@@ -22,7 +22,7 @@ for i in $(seq 1 10); do pub "x$i" >/dev/null; done
 t0=$SECONDS
 while [ $((SECONDS - t0)) -lt "$WAIT_S" ]; do
   sleep 30
-  if ! sees_b; then
+  if ! sees /b; then
     echo "VERDICT: CLOSED (a newcomer stopped seeing /b $((SECONDS - t0)) s after the load)"; exit 0
   fi
 done

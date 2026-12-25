@@ -10,16 +10,16 @@ export FASTRTPS_DEFAULT_PROFILES_FILE=/repro/shm_only.xml FASTDDS_DEFAULT_PROFIL
 command -v ip >/dev/null || { apt-get update -qq && apt-get install -y -qq --no-install-recommends iproute2; } >/dev/null 2>&1
 dev=$(ip -o -4 addr show scope global | awk '{print $2; exit}')
 [ -n "$dev" ] || { echo "VERDICT: SETUP (no interface with a global IPv4 address)"; exit 1; }
-sees_a() { timeout -s INT -k 5 40 ros2 topic list --no-daemon --spin-time 3 2>/dev/null | grep -qx /a; }
+. /repro/newcomer.sh   # sees <topic>
 # round <label>: a publisher, a newcomer in the same address set (must see it),
 # an address added, a newcomer after the change; prints and returns whole/split
 round() {
   local A r
   ros2 topic pub -r 2 /a std_msgs/msg/String "{data: a}" >/dev/null 2>&1 & A=$!
   sleep 4
-  sees_a || { echo "$1: SETUP (a newcomer does not see /a before the change)"; kill "$A"; return 2; }
+  sees /a || { echo "$1: SETUP (a newcomer does not see /a before the change)"; kill "$A"; return 2; }
   ip addr add 10.213.0.1/24 dev "$dev"
-  if sees_a; then r=whole; else r=split; fi
+  if sees /a; then r=whole; else r=split; fi
   ip addr del 10.213.0.1/24 dev "$dev"
   kill "$A"; wait "$A" 2>/dev/null
   echo "$1: $r after adding an address to $dev"
