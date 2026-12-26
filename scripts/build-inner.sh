@@ -58,7 +58,7 @@ find . -name '*.d' -path '*CMakeFiles*' -exec cat {} + | tr -s ' \\' '\n' | grep
 [ "$(wc -l < /tmp/deps)" -gt 500 ] || { echo "no list of the files the compiler read" >&2; exit 1; }
 grep -v '^#' /licenses/components | cut -d'|' -f3- > /tmp/known
 unlisted=$(grep -E "$FOREIGN" /tmp/deps | grep -vEf /tmp/known || true)
-[ -z "$unlisted" ] || { echo "third-party code without a licence text in licenses/:"; echo "$unlisted" | head -20; exit 1; }
+[ -z "$unlisted" ] || { echo "third-party code without a licence text in licenses/:"; sed "s|/[^/]*$||" <<< "$unlisted" | sort -u | head -20; exit 1; }
 while IFS='|' read -r file title re; do case $file in ''|'#'*) continue;; esac
   echo "third-party: $title: $(grep -cE "$re" /tmp/deps || true) files"; done < /licenses/components
 cp /b/"${name}"_*.deb /out/

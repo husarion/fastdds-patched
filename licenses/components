@@ -8,7 +8,7 @@ pegtl.txt|PEGTL 2.8.3 (thirdparty/taocpp-pegtl). MIT|^/b/src/thirdparty/taocpp-p
 nlohmann-json.txt|JSON for Modern C++ (thirdparty/nlohmann-json). MIT|^/b/src/thirdparty/nlohmann-json/
 filewatch.txt|FileWatch (thirdparty/filewatch). MIT|^/b/src/thirdparty/filewatch/
 optionparser.txt|The Lean Mean C++ Option Parser (thirdparty/optionparser), in the command line tool. MIT|^/b/src/thirdparty/optionparser/
-foonathan-memory.txt|foonathan/memory (ros-<distro>-foonathan-memory-vendor), linked statically. zlib|^/opt/ros/[a-z]+/include/foonathan_memory/
+foonathan-memory.txt|foonathan/memory (ros-<distro>-foonathan-memory-vendor), linked statically. zlib|^/opt/ros/[a-z]+/include/foonathan(_memory)?/
 md5.txt|MD5 (src/cpp/utils/md5.cpp), derived from the RSA Data Security, Inc. MD5 Message-Digest Algorithm|/utils/md5\.
 |OpenSSL, headers only|^/usr/include/([a-z0-9_]+-linux-gnu/)?openssl/
 |TinyXML-2, headers only|^/usr/include/tinyxml2\.h$

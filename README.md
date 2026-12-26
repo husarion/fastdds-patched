@@ -1,8 +1,8 @@
 # fastdds-patched
 
-Fast DDS as the ROS 2 apt repository ships it, rebuilt from the same source package with four shared-memory transport fixes that upstream does not have yet (the fourth only on Jazzy's Fast DDS 2.14.7, the only version that has that bug), on Jazzy a fifth change, an opt-in `FASTDDS_HOST_ID` environment variable that pins the host id shared-memory locators carry, three discovery fixes (6 to 8) on every distro, and a reader fix (16) on every distro. Each package is a drop-in replacement for `ros-<distro>-fastrtps` (Humble, Jazzy) or `ros-<distro>-fastdds` (Lyrical) at the exact version our images install, with `+husarion<N>` appended to the version: `+husarion1` in v1 (fix 1), `+husarion4` in v2 (fixes 1 to 3; `+husarion2` and `+husarion3` were unreleased test builds), `+husarion5` in v3 (fixes 1 to 3, with Jazzy moved to Fast DDS 2.14.7, the version the ROS repository ships since its sync of 2026-09-11), `+husarion6` in v4 (fixes 1 to 3 everywhere, fix 4 on Jazzy), `+husarion7` in v5 (adds fix 5, the `FASTDDS_HOST_ID` override, on Jazzy), `+husarion8` in v6 (Humble follows the ROS repository's rebuild of 2.6.12 of 2026-10-31; the patches do not change), `+husarion10` in v7 (adds fixes 6, 7 and 8 on Jazzy: three discovery bugs, in no transport, that keep living processes apart after a participant lease ran out between them; `+husarion9` was an unreleased build of 6 and 7 whose fix 7 held up discovery in any world of more than a few participants, see fix 7), `+husarion11` in v8 (fixes 6, 7 and 8 on Humble's 2.6.12 and Lyrical's 3.6.2 too; Jazzy's patches do not change), `+husarion14` in v8.1 (adds fix 16, a reader that lost its sample pool, on every distro; `+husarion12` and `+husarion13` were unreleased test builds). The numbers 9 to 15 belong to patches that are not released.
+Fast DDS as the ROS 2 apt repository ships it, rebuilt from the same source package with four shared-memory transport fixes that upstream does not have yet (the fourth only on Jazzy's Fast DDS 2.14.7, the only version that has that bug), on Jazzy a fifth change, an opt-in `FASTDDS_HOST_ID` environment variable that pins the host id shared-memory locators carry, three discovery fixes (6 to 8) on every distro, fixes for four crashes on Humble (9 and 12 to 14), one for a deadlock on Jazzy and Lyrical (10), one for a gap in upstream's own fix of the first crash on every distro (11), a reader fix (16) on every distro and one for a crash on Lyrical (18). Each package is a drop-in replacement for `ros-<distro>-fastrtps` (Humble, Jazzy) or `ros-<distro>-fastdds` (Lyrical) at the exact version our images install, with `+husarion<N>` appended to the version: `+husarion1` in v1 (fix 1), `+husarion4` in v2 (fixes 1 to 3; `+husarion2` and `+husarion3` were unreleased test builds), `+husarion5` in v3 (fixes 1 to 3, with Jazzy moved to Fast DDS 2.14.7, the version the ROS repository ships since its sync of 2026-09-11), `+husarion6` in v4 (fixes 1 to 3 everywhere, fix 4 on Jazzy), `+husarion7` in v5 (adds fix 5, the `FASTDDS_HOST_ID` override, on Jazzy), `+husarion8` in v6 (Humble follows the ROS repository's rebuild of 2.6.12 of 2026-10-31; the patches do not change), `+husarion10` in v7 (adds fixes 6, 7 and 8 on Jazzy: three discovery bugs, in no transport, that keep living processes apart after a participant lease ran out between them; `+husarion9` was an unreleased build of 6 and 7 whose fix 7 held up discovery in any world of more than a few participants, see fix 7), `+husarion11` in v8 (fixes 6, 7 and 8 on Humble's 2.6.12 and Lyrical's 3.6.2 too; Jazzy's patches do not change), `+husarion14` in v8.1 (adds fix 16, a reader that lost its sample pool, on every distro; `+husarion12` and `+husarion13` were unreleased test builds), `+husarion15` in v9 (adds fixes 9 and 12 to 14 on Humble, fix 10 on Jazzy and Lyrical, fix 11 on all three and fix 18 on Lyrical, on the same Fast DDS versions as v8.1). The numbers 15 and 17 belong to patches that are not released.
 
-The first three bugs hit a host whose ROS processes share one shared-memory world and one of them dies uncleanly (SIGKILL, OOM, a crash). The fourth needs no death: it cuts large messages short whenever a profile allows shared-memory messages above 64 KiB. Fixes 6 to 8 need no death either: a process that was stopped or starved for longer than the 20 s participant lease is enough. Fix 16 is needed wherever a reader gets samples whose source timestamps are out of order, for example several publishers on `/tf`. Fixes 1 to 5 are inside private headers and fixes 6 to 8 inside four `.cpp` files and one new private header, fix 16 inside two `.cpp` files: the library's ABI, the wire format and the shared-memory layout do not change, so patched and unpatched processes can share a world (each fix protects the processes that carry it).
+The first three bugs hit a host whose ROS processes share one shared-memory world and one of them dies uncleanly (SIGKILL, OOM, a crash). The fourth needs no death: it cuts large messages short whenever a profile allows shared-memory messages above 64 KiB. Fixes 6 to 8 need no death either: a process that was stopped or starved for longer than the 20 s participant lease is enough. Fixes 9 and 11 are for a process with several participants that closes one of them, fix 10 for a participant whose peer deletes a writer, fix 12 for a process that closes a reader while a remote writer goes away, fix 13 for DDS security, fix 14 for a subscription whose publishers come and go. Fix 16 is needed wherever a reader gets samples whose source timestamps are out of order, for example several publishers on `/tf`. Fix 18 is for a participant that closes while others ask it about its types. Fixes 1 to 5 are inside private headers, fixes 6 to 8 inside four `.cpp` files and one new private header, fix 10 inside one private header and its `.cpp`, fixes 12 to 14 inside five `.cpp` files. Fix 16 is inside two `.cpp` files, fix 18 inside one `.cpp` file and two private headers. Fix 9 changes installed headers of the RTPS layer: no exported symbol goes away, but reader classes grow (section 9). The wire format and the shared-memory layout do not change, so patched and unpatched processes can share a world (each fix protects the processes that carry it).
 
 ## 1. A regenerated listener keeps its old slot (the closed world, v1)
 
@@ -86,6 +86,54 @@ The pair runs did not get there (all came back whole). A world does: with twelve
 
 `0008` sends the initial ACKNACK from `WriterProxy::process_heartbeat()` when the first heartbeat reaches a proxy that starts from zero on a reader that is not VOLATILE. The answer to the heartbeat leaves later from its own timer, so the writer reads the two in order. It works in the reader's process, with any writer. Not covered: two participants of one process. A stopped process with several participants (the robot's rosbridge has three) can come back with its own other nodes missing from its node list, on the stock package and on this one alike; not traced (by the code, the same-process path sends its initial ACKNACK with a fixed count of 1, which a writer that kept its proxy would ignore).
 
+## 9. A writer keeps a raw pointer to a reader of another participant of its process (the freed local reader, v9, Humble only)
+
+A process with more than one participant in a domain (rclpy or rclcpp with several contexts, ros2_airlock's half and its cross-check participant) delivers between them in-process: a writer calls the reader of the other participant directly, through a pointer `ReaderLocator::local_reader()` caches. On 2.6.12 that is a raw `RTPSReader*`, dropped only by `matched_reader_remove()`. For the builtin discovery readers of a participant that was deleted, that call comes when the surviving participant's receive thread handles the dead one's DATA(p) dispose, which travels over the transport, after the readers are freed. Until then every change the survivor adds to its SEDP writers (it creates or deletes an endpoint of its own) calls into freed memory: SIGSEGV in `StatefulWriter::intraprocess_delivery+153`, a load through the freed reader's vtable, or the same call from `deliver_sample_to_intraprocesses`, `intraprocess_gap` or the heartbeat.
+
+Upstream fixed it in eProsima/Fast-DDS PR #5034 (Redmine 21293, 3.2.0) and backported it to 2.14.x in PR #5367 (2.14.4), so Jazzy's 2.14.7 and Lyrical's 3.6.2 carry it. 2.6.x has no backport (2.6.13 and the branch on 2026-12-23 still hold the raw pointer). `patches/2.6.12/0009-intraprocess-writer-holds-a-counted-local-reader.patch` is PR #5367 carried to 2.6.12 by hand: the reader owns a `LocalReaderPointer`, writers hold a `shared_ptr` to it and take an instance for each call, and deleting a reader first deactivates the pointer and waits for the calls in flight. Seven hunks of #5367 did not apply and were ported (include lists, 2.6's log macro and its `processGapMsg`/`processHeartbeatMsg` signatures, no statistics connection list in `StatelessWriter`). One deliberate difference: `RTPSReader::local_actions_on_reader_removed()` is not virtual here (nothing overrides it), so no vtable changes.
+
+ABI: no exported symbol is removed and no vtable changes. Compared with the published v8, 7 of the 9,598 classes in the installed headers have another layout. `RTPSReader` gains one member, the last one (upstream has it in the middle), so all it had before stays in place and its inline accessors keep working in a program built against the old header. It grows by 16 bytes (568 to 584 on 64 bit), and the members of the classes derived from it move by as much, so `StatefulReader::getTimes()` and `getMatchedWritersSize()` compiled into an old program read the wrong place. `ReaderLocator` trades a raw pointer for a `shared_ptr`; it and `ReaderProxy` grow by 8 bytes, and `ReaderLocator::local_reader()` returns another type under the same symbol. A program that uses those has to be rebuilt. In the ROS 2 Humble repository we found none: of the packages that depend on this one, no binary imports a symbol of these classes and no header reaches theirs (`rmw_fastrtps_shared_cpp` includes `ReaderDiscoveryInfo.h` and `WriterDiscoveryInfo.h`, which do not contain them).
+
+Fix 9 is never used without fix 11. On its own it would bring two gaps to 2.6.12, one of which the stock library does not have (section 11). `build.sh` refuses the one without the other, and no published version has 9 alone: `+husarion15` is the first with either.
+
+The same kind of program could also die in `StatefulReader::matched_writer_remove` or `EDP::unpairWriterProxy`. That is another fault, and fix 12 repairs it.
+
+## 10. A deleted writer can stop a participant's discovery and reception for good (the PDP mutex and the event thread's pass, v9, Jazzy and Lyrical)
+
+When a remote writer goes (its DATA(w) dispose: a deleted publisher or service client, a node that ends), the receiving thread runs `PDP::removeWriterProxyData()`, which holds the PDP mutex down to `WriterProxy::stop()`. If the event thread is inside that proxy's ACKNACK callback at that moment (state `BUSY`), `stop()` calls `initial_acknack_->recreate_timer()`, and `ResourceEvent::unregister_timer()` waits until the event thread has ended its whole pass over the timers that are due. A later timer of that pass that needs the PDP mutex never gets it: `PDP::check_remote_participant_liveliness`, which re-arms itself once per remote participant and lease period. The receiving thread waits for the event thread and the event thread for the PDP mutex. The process goes on publishing to the readers it knew and receives nothing, matches nothing new and answers no service call until it is restarted.
+
+Upstream knows it as eProsima/Fast-DDS issue 6502 (open on 2026-12-24, no pull request; reported on 2.11.2 and 3.6.2). The hang was measured on Jazzy (section v9). On Lyrical's 3.6.2 it is read, not measured: every part of the cycle is in that source, but no run here has shown it. 2.6.12's `stop()` only cancels the two timers and has no such wait, so Humble does not get this patch.
+
+`0010-writerproxy-stop-waits-for-its-own-callback.patch` lets `stop()` wait only for the callback of its own proxy. It moves `BUSY` to a new state `STOPPING`; the callback in course finds it when it ends, sets `STOPPED` and returns false, so its timer is not armed again; `stop()` then cancels both timers as it always did when no callback ran. A callback starts only from `IDLE`. Private header only (`src/cpp/rtps/reader/WriterProxy.h`), no ABI change.
+
+Not covered: the same wait in `TimedEvent::~TimedEvent()` under other mutexes (a participant removed while a timer callback needs a mutex its remover holds), and issue 6502's second capture through intra-process delivery, where the callback `stop()` waits for needs the mutex itself.
+
+## 11. A reference to a local reader is counted after it was read (the smaller window of fix 9, v9, every distro)
+
+Upstream's fix for the freed local reader (section 9) leaves two gaps, and 2.14.7 and 3.6.2 ship them. `RefCountedPointer::Instance` reads whether the reader is alive and takes the pointer, and only then counts itself. A thread that deletes the reader in between finds no reference to wait for, and the writer calls a freed reader. And `StatefulWriter::intraprocess_heartbeat()`, which a timer calls without the writer's mutex, looks the reader up through a `shared_ptr` that other threads change with that mutex held.
+
+`0011` counts first and reads after it, both under the mutex the deleting thread takes, and takes the writer's mutex before the lookup. No member moves and no exported symbol changes. `repro/local_reader_pointer.sh` runs the pointer class alone. The second gap is read in the source, not measured.
+
+## 12. A reader's listener pointer is read twice (the null listener, v9, Humble only)
+
+When a remote writer goes away, discovery tells the local readers it was matched with. 2.6.12 checks a reader's listener pointer for null and then reads the pointer again to call it. A thread that closes the reader sets the pointer to null, and if that happens between the two reads, the process dies of SIGSEGV in `EDP::unpairWriterProxy()` or `StatefulReader::matched_writer_remove()`. One participant is enough. With DDS security on, the functions that finish a match after the key exchange do the same (`EDP::pairing_remote_writer_with_local_reader_after_security()`).
+
+Upstream repaired it in three steps, eProsima/Fast-DDS PR #2857, #2898 and #6371, and 2.14.7 and 3.6.2 have them all. `0012-discovery-reads-the-listener-pointer-once.patch` brings them to 2.6.12 in the form of PR #6591, which upstream closed without merging because 2.6.x takes security fixes only. The pointer is copied once, and the copy is checked and called. No exported symbol, class layout or vtable changes.
+
+Not covered: the listener pointers of writers, which 2.6.12 also reads twice in places. No crash there was seen in our runs.
+
+## 13. A handshake erases past the end of a list (the shifted heap, v9, Humble only)
+
+With DDS security on, the handshakes of a participant with all its peers keep their messages in one history. To send a message again, `WriterHistory::remove_change_and_reuse()` looks it up, lets go of the lock, and takes it again to erase it. If another handshake changes the history in between, the erase can start past the end of the list. Its length is then negative, and it moves the memory behind the list down by a few bytes until some thread dies of it, usually far from the cause.
+
+Upstream repaired it with one lock around both steps, eProsima/Fast-DDS PR #5115, and 2.14.7 and 3.6.2 have it. `0013-writer-history-remove-and-reuse-under-one-lock.patch` is that change. No exported symbol, class layout or vtable changes. `repro/history_class.sh humble 0013` runs the class alone: without the patch it crashes within seconds, and AddressSanitizer names the negative length.
+
+## 14. Two threads change a reader's list of writers (v9, Humble only)
+
+A reader's history keeps a list of the writers that are alive. The receiving thread adds a writer with its first sample and holds the reader's mutex. When another writer goes away, `DataReaderHistory::writer_not_alive()` takes it out of the same list and held no lock. If the list grows at that moment, one thread writes into freed memory. It takes a topic with several publishers that come and go, and no DDS security.
+
+Upstream added the lock in PR #6123, and 2.14.7 and 3.6.2 have it. `0014-datareader-history-writer-not-alive-locks.patch` is that line. No exported symbol, class layout or vtable changes. `repro/history_class.sh humble 0014` runs the class alone, which dies without the patch and passes with it. That shows the fault, not how often a robot meets it; no crash in our longer runs is known to come from it.
+
 ## 16. A reader loses its sample pool to discarded samples (the reader that stops, v8.1)
 
 A KEEP_LAST reader whose instance is full discards a sample whose source timestamp is older than the oldest one it keeps. That is right, but `DataReaderHistory::received_change_keep_last()` returns `true` for it, and to the reader `true` means "stored". Nobody gives the change and its payload back to their pools, so every discarded sample takes one change with it for as long as the reader lives. (A reliable reader already gave back a discarded sample that came in fragments.)
@@ -95,6 +143,21 @@ With the default resource limits a reader has 5001 changes. When the discards ha
 `0016` makes `StatefulReader::change_received()` and `StatelessReader::change_received()` check that the change really is in the history. One that is not counts as received, so it is not asked for again, and goes back to the pools. The listener is not called for it. The fix works in the reader's process, with any writer.
 
 Not covered: a topic with keys (`@key` in its interface definition) whose samples are large enough to be sent in fragments. That path has the same `return true` in a different function. Topics without keys do not use it.
+
+## 18. A closing participant answers a question about its types (the null mutex, v9, Lyrical only)
+
+Fast DDS 3 participants ask each other about types and answer from a thread of their own. When a participant closed, 3.6.2 deleted the endpoints of that service first and stopped the threads afterwards. A question answered in between used the history of a deleted writer, and the process died of SIGSEGV in the thread `dds.tls.requests`. Any program can meet it that closes a participant while other nodes start.
+
+`0018-type-lookup-stops-its-threads-first.patch` stops both threads before anything is deleted. Upstream has the same order since 3.6.3 (commit `3b4966787`), so the patch goes away with that version. Private headers only, no ABI change. 2.6.12 and 2.14.7 do not have this service's threads. `repro/close_world.sh` closes participants while other nodes come and go; see section v9 for the numbers.
+
+## Known in v9 and not repaired
+
+Read in the source, the stock library has the same code for each of these.
+
+- **A crash while a participant closes, on a machine under heavy load.** `SharedMemManager::Listener::close()` can lock a mutex in a shared-memory port that the receiving thread has just replaced. It needs a port that was marked broken, which takes a listener that stands still for more than a second.
+- **A shared-memory port left half-made.** If a process dies between creating a port file and initialising it, every later process that opens this port can wait without a limit when it creates a participant. Deleting the file in `/dev/shm` ends it, once the waiting processes are gone. Seen once, on v8.
+- **With DDS security on:** a process that opens and closes participants under load can still hang, and on Humble it can also crash. Seen on v8 as well, in upstream code.
+- **Slow closes under heavy load,** up to 23 s on the stock library in our runs.
 
 ## Evidence
 
@@ -310,9 +373,24 @@ The exported symbols are the same as in v8 on all six packages. The release work
 
 v8 as tagged cannot be built again, because the ROS repository has moved on to newer Fast DDS versions. From v8.1 on, the build and the reproducers read dated mirrors.
 
+## v9: crashes and a deadlock in one process
+
+The first four rows were measured on test builds (`+husarion13`) of the published v8 plus fixes 9 to 14, against v8 on the same machines. `+husarion15` carries the same patch files.
+
+| What | v8 | v9 |
+| -- | -- | -- |
+| Jazzy, a process that creates and deletes participants under overload (fix 10) | 6 hangs in 547,155 deletions | 0 in 554,219 |
+| Humble, the same churn, no security (fixes 9, 11 and 12) | 345 crashes and 3 hangs in 976 process runs, 58,117 closes | 1 in 537 runs, 43,609 closes: the shared-memory close above |
+| Humble, the same churn with DDS security | 8 SIGSEGV, 3 aborts and 2 causes of hangs in 1,096 process runs, 107,033 closes | no SIGSEGV, 3 aborts and 1 hang in 951 runs, 100,610 closes (12 more runs, disturbed by another test, are left out; 3 of them hung) |
+| The pointer class of fix 11 alone, 60 s (`repro/local_reader_pointer.sh`), rounds that used a deleted reader | Humble 14,520 of 43,682, Jazzy 9,837 of 29,660, Lyrical 10,918 of 31,825 | 0 on all three |
+
+All six hangs on Jazzy show the cycle fix 10 removes. The second row is a test that closes participants as fast as it can; an ordinary node closes far fewer. On Humble the stock package crashed in 52 of 162 runs of the same test, so v8 did not bring this.
+
+Since v8.1 the reproducers read the topic list of a new process to its end (`repro/newcomer.sh`). Before, they piped it into `grep -q`, which could close the pipe while `ros2` still wrote, and a healthy world then read as closed.
+
 ## Every process needs it
 
-A single unpatched process in the shared-memory world keeps writing into its stale slot (fix 1), resets a dead owner's port mutex without the file lock (fix 2), can spin in the recovery loop (fix 3) or cuts its own large messages short (fix 4), so the world stays exposed. Fixes 6, 7 and 8 work in the process that carries them: a patched process gets its own node list and its own endpoint discovery back after a lease loss, an unpatched peer of it does not. Install the package in every image whose processes share the robot's `/dev/shm` world: the driver, rosbridge, cameras, the airlock halves and anything else, including the `ros2` CLI that runs inside those containers.
+A single unpatched process in the shared-memory world keeps writing into its stale slot (fix 1), resets a dead owner's port mutex without the file lock (fix 2), can spin in the recovery loop (fix 3) or cuts its own large messages short (fix 4), so the world stays exposed. Fixes 6, 7 and 8 work in the process that carries them: a patched process gets its own node list and its own endpoint discovery back after a lease loss, an unpatched peer of it does not. So do fixes 9 to 14, 16 and 18: an unpatched process can still crash or stop, whatever its peers carry. Install the package in every image whose processes share the robot's `/dev/shm` world: the driver, rosbridge, cameras, the airlock halves and anything else, including the `ros2` CLI that runs inside those containers.
 
 ## Using the packages
 
@@ -346,7 +424,7 @@ For a private repository, the download needs a read token passed as a BuildKit s
 ## Building and testing locally
 
 ```bash
-./build.sh jazzy                                   # out/jazzy/ros-jazzy-fastrtps_<ver>+husarion14_<arch>.deb
+./build.sh jazzy                                   # out/jazzy/ros-jazzy-fastrtps_<ver>+husarion15_<arch>.deb
 repro/closed_world.sh jazzy                        # stock: the world must close (exit 0)
 repro/closed_world.sh jazzy out/jazzy/*.deb        # patched: it must stay open (exit 0)
 repro/split_world.sh jazzy                         # stock: the world must split within 48 rounds (exit 0)
@@ -365,13 +443,22 @@ repro/pause_wide.sh jazzy                          # stock: one world of thirtee
 repro/pause_wide.sh jazzy out/jazzy/*.deb          # patched: every node list whole from 30 s to 90 s after the last stop (exit 0)
 repro/reader_pool.sh jazzy                         # stock: a reader's pool leaks until it takes nothing more (exit 0)
 repro/reader_pool.sh jazzy out/jazzy/*.deb         # patched: the pool gets every discarded sample back (exit 0)
+repro/local_reader_pointer.sh jazzy                # fix 11 on its class, without and with it (exit 0)
+repro/history_class.sh humble 0013                 # fix 13 on its class, without and with it; 0014 the same (exit 0)
+repro/close_world.sh lyrical out/lyrical/*.deb     # patched: a participant closes for 15 minutes among nodes that come and go (exit 0)
 PLATFORM=linux/arm64 ./build.sh jazzy out/arm64    # the arm64 package on an amd64 host, through qemu (hours)
 ```
 
+The build writes the licence texts of the third-party code it compiles in into the package's `copyright` file and a list of the changed source files into its changelog. It reads the compiler's own list of files and stops when one belongs to a component that `licenses/components` does not name.
+
 Each reproducer reads the expected verdict from the package changelog (the subject of every patch is written into it), so a package with an older patch set is expected to fail the newer reproducers. `blocked_sender.sh` installs gdb in its container (network for apt) and needs `SYS_PTRACE`; `locks.py`, `plant.py` and `wedge.py` read and plant the port state the reproducers use and work on a live host too.
 
-`distros.env` pins each release's base image by digest and, optionally, the stock source package version to patch (such as `2.14.7-1noble`; the binary adds a build stamp that differs per architecture). Without a version, the build patches the version the base image carries. The ROS repository keeps only its newest version, so the build and the reproducers do not use it: `repro/snapshots.env` pins a dated mirror of the ROS repository and of Ubuntu's archive for each release, the checksum of the ROS mirror's index, and the commit of the source package's Debian tag. When the ROS repository syncs a new Fast DDS version, set the version field (or bump the digest to a base image that carries it), move the mirror dates, checksum and commit in `repro/snapshots.env`, and add `patches/<new version>/` in the same commit. The release workflow builds on amd64 and arm64 and publishes only when, on both, the stock package fails the reproducers and the patched one passes them (`large_message.sh` expects the stock package to fail only on a version whose `patches/<version>/` carries 0004, and reads WHOLE on the others; the stock result of `reader_pool.sh` is only reported).
+`distros.env` pins each release's base image by digest and, optionally, the stock source package version to patch (such as `2.14.7-1noble`; the binary adds a build stamp that differs per architecture). Without a version, the build patches the version the base image carries.
+
+`repro/snapshots.env` pins the rest. Every apt install in the build and in the reproducers comes from two dated mirrors, snapshots.ros.org and snapshot.ubuntu.com, at the dates of the shared ROS base image these packages go into. packages.ros.org keeps only the newest version of a package, and the build of v8 stopped working the day Jazzy moved to 2.14.8. The dated ROS mirror has no source packages, so the source is the Debian tag of the bloom release repository (github.com/ros2-gbp/fastdds-release), checked by its commit. The mirror's index is checked by its sha256 and not by its signature, because the signing key expires on 2027-06-01. A build still needs four servers to be up: Docker Hub, the two mirrors and GitHub.
+
+To move to a new Fast DDS version, change both files and add `patches/<new version>/` in the same commit. The release workflow builds on amd64 and arm64 and publishes only when, on both, the stock package fails the reproducers and the patched one passes them (`large_message.sh` expects the stock package to fail only on a version whose `patches/<version>/` carries 0004, and reads WHOLE on the others; the stock result of `reader_pool.sh` is only reported).
 
 ## When to drop this
 
-When upstream ships the fix and it reaches the ROS apt repository for a distro, stop installing the package for that distro and remove its row from `distros.env`. The upstream reports: not filed yet (drafts in `upstream/`). Fast DDS 2.14.7 does not fix any of the four, and has no host id override. Fixes 6 to 8 are not reported either; the code they change is the same on upstream's 2.14.x, 3.2.x and master branches as of 2026-11-27.
+When upstream ships the fix and it reaches the ROS apt repository for a distro, stop installing the package for that distro and remove its row from `distros.env`. The upstream reports: not filed yet (drafts in `upstream/`). Fast DDS 2.14.7 does not fix any of the four, and has no host id override. Fixes 6 to 8 are not reported either; the code they change is the same on upstream's 2.14.x, 3.2.x and master branches as of 2026-11-27. Fix 9 is upstream's own from 2.14.4 and 3.2.0 on, and fix 11 closes a gap in it that is not reported there yet. Fixes 12 to 14 are upstream's too, in 2.14.7 and 3.6.2. Fix 18 is the order upstream has since 3.6.3. Fix 10 answers upstream's open issue 6502 and has not been offered there.

@@ -64,6 +64,11 @@ jobs:
         run: repro/reader_pool.sh ${{ matrix.distro }}
       - name: The patched package's readers give them back and keep working
         run: repro/reader_pool.sh ${{ matrix.distro }} out/*.deb
+      - name: Fix 11 on its class, without and with it
+        run: repro/local_reader_pointer.sh ${{ matrix.distro }}
+      - name: Fixes 13 and 14 on their classes, without and with them (Humble only)
+        if: matrix.distro == 'humble'
+        run: repro/history_class.sh humble 0013 && repro/history_class.sh humble 0014
       - uses: actions/upload-artifact@v4
         with:
           name: deb-${{ matrix.distro }}-${{ matrix.runner }}
