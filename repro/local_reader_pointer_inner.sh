@@ -17,7 +17,9 @@ for state in without with; do
   inc=include; hdr='<fastrtps/utils/RefCountedPointer.hpp>'; ns=fastrtps
   [ -f include/fastrtps/utils/RefCountedPointer.hpp ] || { inc=src/cpp; hdr='<utils/RefCountedPointer.hpp>'; ns=fastdds; }
   for san in plain tsan; do
-    flags="-O2 -g"; [ $san = tsan ] && flags="$flags -fsanitize=thread"
+    # The shared libtsan of Lyrical's compiler jumps into a function of libc in a way
+    # that arm64 processors with branch target checks refuse (SIGILL), the static one does not.
+    flags="-O2 -g"; [ $san = tsan ] && flags="$flags -fsanitize=thread -static-libtsan"
     # shellcheck disable=SC2086  # flags is a list of options
     g++ -std=c++17 -pthread $flags -I$inc -DHEADER="$hdr" -DNS=$ns /repro/local_reader_pointer.cpp -o "/tmp/$state-$san"
     rc=0; setarch -R "/tmp/$state-$san" "$SECS" >"/tmp/$state-$san.log" 2>&1 || rc=$?
