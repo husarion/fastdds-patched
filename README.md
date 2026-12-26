@@ -156,7 +156,8 @@ Read in the source, the stock library has the same code for each of these.
 
 - **A crash while a participant closes, on a machine under heavy load.** `SharedMemManager::Listener::close()` can lock a mutex in a shared-memory port that the receiving thread has just replaced. It needs a port that was marked broken, which takes a listener that stands still for more than a second.
 - **A shared-memory port left half-made.** If a process dies between creating a port file and initialising it, every later process that opens this port can wait without a limit when it creates a participant. Deleting the file in `/dev/shm` ends it, once the waiting processes are gone. Seen once, on v8.
-- **With DDS security on:** a process that opens and closes participants under load can still hang, and on Humble it can also crash. Seen on v8 as well, in upstream code.
+- **With DDS security on:** a process that opens and closes participants under load can still hang, and on Humble it can also crash. In one kind of hang, two threads of a handshake wait for each other: one for a reader's mutex, the other for the security manager's. All of this was seen on v8 as well, in upstream code.
+- **Humble, without DDS security:** a process that opens and closes participants under load can hang. The thread that sends asynchronous samples removes another sample from its own queue and waits for a mutex it already holds. Seen on v8 and on v9, in upstream code that no patch here changes.
 - **Slow closes under heavy load,** up to 23 s on the stock library in our runs.
 
 ## Evidence
