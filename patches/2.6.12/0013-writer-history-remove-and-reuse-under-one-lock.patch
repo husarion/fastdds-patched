@@ -1,0 +1,39 @@
+From: Husarion <support@husarion.com>
+Subject: [PATCH] Writer history: remove_change_and_reuse() holds the lock from the lookup to the erase
+
+WriterHistory::remove_change_and_reuse() looked a change up under the history's
+mutex, let go of it, and took it again to erase the change. Another thread that
+adds or removes a change of the same history in between (or makes the list grow
+into new memory) leaves it with a stale iterator. The erase then takes out
+another change, or runs past the end of the list: its length becomes negative,
+and it moves the heap behind the list down by 8 bytes or more, until some thread
+dies of it.
+
+In 2.6.12 it takes DDS security: the handshakes of SecurityManager with all
+remote participants share one history (also through
+remove_change(SequenceNumber_t)). PDPServer calls the function too, but holds
+the writer's mutex around it. Seen in a process that creates and closes
+participants under load: a thread in resend_handshake_message_token() had moved
+15.6 MB, and a receiving thread died of SIGSEGV on what it left.
+
+This is upstream's fix as it is, eProsima/Fast-DDS PR #5115 (on 2.14.x
+68b7e03e2, PR #5120): one lock at the top. 2.14.7 and 3.6.2 have it, the 2.6.x
+branch does not (2026-12-25).
+
+The mutex is the writer's, and it is recursive: remove_change(iterator, bool)
+takes it again inside. That call held it for the erase before, with everything
+it calls. New under it are the lookup, which took the same mutex itself, and one
+error message, so the lock order does not change.
+No exported symbol, class layout or vtable changes.
+
+--- a/src/cpp/rtps/history/WriterHistory.cpp
++++ b/src/cpp/rtps/history/WriterHistory.cpp
+@@ -222,6 +222,8 @@
+         return nullptr;
+     }
+ 
++    std::lock_guard<RecursiveTimedMutex> guard(*mp_mutex);
++
+     // Create a temporary reference change associated to the sequence number
+     CacheChange_t ch;
+     ch.sequenceNumber = sequence_number;

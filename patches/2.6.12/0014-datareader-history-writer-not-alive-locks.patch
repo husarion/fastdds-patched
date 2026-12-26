@@ -1,0 +1,36 @@
+From: Husarion <support@husarion.com>
+Subject: [PATCH] DataReader history: writer_not_alive() takes the reader's mutex
+
+When a matched writer goes away, the thread that learns of it calls
+DataReaderHistory::writer_not_alive(), which takes the writer out of the list of
+living writers of every instance. It took no lock, and on this path its caller
+holds none for it. A thread that receives a sample of another writer of the same
+topic holds the reader's mutex and adds that writer to the same list
+(DataReaderInstance::writer_set()). Two threads then change one vector. When the
+new writer makes it grow, the first thread can go on in the freed memory;
+otherwise the list can keep a writer that has gone. It takes a subscription with
+several publishers that come and go, and no DDS security.
+
+This is upstream's fix, eProsima/Fast-DDS PR #6123 (on 2.14.x 5e0d695bf, PR
+#6160): one lock at the top. 2.14.7 and 3.6.2 have it, the 2.6.x branch does not
+(2026-12-25). Only the line around it differs in 2.6.12.
+
+Lock order. The matched path (update_subscription_matched_status()) comes right
+after matched_writer_remove() of the same reader, which has taken and released
+this mutex with the same other mutexes held. The liveliness path
+(update_liveliness_status()) runs with this mutex held already; it is recursive.
+Nothing is locked, waited for or called back inside. On the matched path the
+reader is still there: EDP holds the endpoint list, or its caller owns the
+reader. No exported symbol, class layout or vtable changes.
+
+--- a/src/cpp/fastdds/subscriber/history/DataReaderHistory.cpp
++++ b/src/cpp/fastdds/subscriber/history/DataReaderHistory.cpp
+@@ -736,6 +736,8 @@
+ void DataReaderHistory::writer_not_alive(
+         const fastrtps::rtps::GUID_t& writer_guid)
+ {
++    std::lock_guard<RecursiveTimedMutex> guard(*getMutex());
++
+     for (auto& it : instances_)
+     {
+         it.second->writer_removed(writer_guid);

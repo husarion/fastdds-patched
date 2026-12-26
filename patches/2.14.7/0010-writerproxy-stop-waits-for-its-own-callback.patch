@@ -1,0 +1,162 @@
+From: Husarion <support@husarion.com>
+Subject: [PATCH] WriterProxy::stop() waits for its own timer callback, not for the event thread's whole pass
+
+When a remote writer is removed (its DATA(w) dispose, a deleted publisher or
+service client), the receiving thread runs PDP::removeWriterProxyData(), which
+holds the PDP mutex down to WriterProxy::stop(). If the event thread is inside
+that proxy's ACKNACK callback at that moment (state BUSY), stop() called
+initial_acknack_->recreate_timer(), and ResourceEvent::unregister_timer()
+waits until the event thread has finished its whole pass over the timers that
+are due. A later timer of the same pass that needs the PDP mutex
+(PDP::check_remote_participant_liveliness, armed once per remote participant
+and lease period) then never gets it: the receiving thread waits for the event
+thread, the event thread for the PDP mutex. The participant's discovery is
+dead for good while its executor and its matched endpoints go on, so the
+process looks alive. No process has to die for it, a deleted writer is
+enough. Upstream: eProsima/Fast-DDS issue 6502 (open, no pull request on
+2026-12-24); the same code is in 2.14.x, 3.6.x and master. 2.6.x only cancels
+the timers in stop() and has no such wait.
+
+stop() now waits only for the callback of this proxy: it marks the state
+STOPPING, the callback in course sets STOPPED when it ends and returns false
+so that its timer is not armed again, and stop() cancels both timers as it
+does when no callback runs. No callback starts unless the state is IDLE.
+Private headers only (src/cpp/rtps/reader/WriterProxy.h), no ABI change.
+
+start() cancels the initial ACKNACK timer before it restarts it. That closes an
+older remainder beside this: a stop() that came after the callback had set IDLE
+and before the event thread armed the timer again left it armed, and on a proxy
+that is reused restart_timer() then did nothing, so the first ACKNACK waited for
+the old interval, which doubles at every try. Read, not measured.
+
+Version 2.14.7: the hang was seen there, with its stacks, in a loaded world of
+rclpy nodes with no debugger holding a thread, and not with this patch.
+
+Not covered: the same wait in TimedEvent::~TimedEvent() under other mutexes.
+
+---
+diff --git a/src/cpp/rtps/reader/WriterProxy.cpp b/src/cpp/rtps/reader/WriterProxy.cpp
+index 16dc444..19c5c9d 100644
+--- a/src/cpp/rtps/reader/WriterProxy.cpp
++++ b/src/cpp/rtps/reader/WriterProxy.cpp
+@@ -19,6 +19,9 @@
+ 
+ #include <rtps/reader/WriterProxy.h>
+ 
++#include <chrono>
++#include <thread>
++
+ #include <fastdds/dds/log/Log.hpp>
+ 
+ #include <fastdds/rtps/builtin/data/WriterProxyData.h>
+@@ -44,6 +47,7 @@
+ #include <pthread.h>
+ #include <cassert>
+ #include <mutex>
++#include <thread>
+ #endif // SHOULD_DEBUG_LINUX
+ 
+ namespace eprosima {
+@@ -146,6 +150,10 @@ void WriterProxy::start(
+             reader_->getAttributes().external_unicast_locators, reader_->getAttributes().ignore_non_matching_locators);
+     is_datasharing_writer_ = is_datasharing;
+     state_.store(StateCode::IDLE);
++    // A proxy is reused. When its previous stop() came after the callback had set IDLE and before the event thread
++    // armed the timer again, the timer is still armed with the old interval, which doubles at every try, and
++    // restart_timer() would leave it so.
++    initial_acknack_->cancel_timer();
+     initial_acknack_->restart_timer();
+     loaded_from_storage(initial_sequence);
+     received_at_least_one_heartbeat_ = false;
+@@ -170,18 +178,32 @@ void WriterProxy::update(
+ 
+ void WriterProxy::stop()
+ {
+-    StateCode prev_code;
+-    if ((prev_code = state_.exchange(StateCode::STOPPED)) == StateCode::BUSY)
+-    {
+-        // TimedEvent being performed, wait for it to finish.
+-        // It does not matter which of the two events is the one on execution, but we must wait on initial_acknack_ as
+-        // it could be restarted if only cancelled while its callback is being triggered.
+-        initial_acknack_->recreate_timer();
+-    }
+-    else
++    // Wait for a TimedEvent of THIS proxy that is being performed, and only for it. Upstream waited through
++    // initial_acknack_->recreate_timer(), that is until the event thread ends its whole pass over the timers
++    // that are due. The caller holds the PDP mutex (PDP::removeWriterProxyData), and a later timer of that same
++    // pass may need it (PDP::check_remote_participant_liveliness, once per remote participant and lease
++    // period): the receiving thread then waits for the event thread and the event thread for the PDP mutex,
++    // and the participant's discovery is dead for good (eProsima/Fast-DDS issue 6502).
++    // The operation in course sees STOPPING when it ends, sets STOPPED and returns false, so that its timer is
++    // not armed again; no new operation starts unless the state is IDLE.
++    for (;;)
+     {
+-        initial_acknack_->cancel_timer();
++        StateCode expected = StateCode::IDLE;
++        if (state_.compare_exchange_strong(expected, StateCode::STOPPED) || StateCode::STOPPED == expected)
++        {
++            break;
++        }
++        if (StateCode::BUSY == expected && !state_.compare_exchange_strong(expected, StateCode::STOPPING))
++        {
++            continue; // the operation ended meanwhile: take the state again
++        }
++        while (StateCode::STOPPED != state_.load())
++        {
++            std::this_thread::sleep_for(std::chrono::microseconds(50));
++        }
++        break;
+     }
++    initial_acknack_->cancel_timer();
+     heartbeat_response_->cancel_timer();
+ 
+     clear();
+@@ -540,7 +562,12 @@ bool WriterProxy::perform_initial_ack_nack()
+     }
+ 
+     expected = StateCode::BUSY;
+-    state_.compare_exchange_strong(expected, StateCode::IDLE);
++    if (!state_.compare_exchange_strong(expected, StateCode::IDLE))
++    {
++        // stop() waits for this operation: do not arm the timer again
++        state_.store(StateCode::STOPPED);
++        ret_value = false;
++    }
+ 
+     return ret_value;
+ }
+@@ -557,7 +584,11 @@ void WriterProxy::perform_heartbeat_response()
+     reader_->send_acknack(this, this, heartbeat_final_flag_.load());
+ 
+     expected = StateCode::BUSY;
+-    state_.compare_exchange_strong(expected, StateCode::IDLE);
++    if (!state_.compare_exchange_strong(expected, StateCode::IDLE))
++    {
++        // stop() waits for this operation
++        state_.store(StateCode::STOPPED);
++    }
+ }
+ 
+ bool WriterProxy::process_heartbeat(
+@@ -575,7 +606,8 @@ bool WriterProxy::process_heartbeat(
+ #endif // SHOULD_DEBUG_LINUX
+ 
+     assert_liveliness = false;
+-    if (state_ != StateCode::STOPPED && last_heartbeat_count_ < count)
++    const StateCode current_state = state_.load();
++    if (current_state != StateCode::STOPPED && current_state != StateCode::STOPPING && last_heartbeat_count_ < count)
+     {
+         // The first heartbeat for a proxy that starts from zero on a reader
+         // that wants the writer's history: say so before answering it. The
+diff --git a/src/cpp/rtps/reader/WriterProxy.h b/src/cpp/rtps/reader/WriterProxy.h
+index a314a5f..b01d61a 100644
+--- a/src/cpp/rtps/reader/WriterProxy.h
++++ b/src/cpp/rtps/reader/WriterProxy.h
+@@ -432,6 +432,7 @@ private:
+         IDLE = 0, //! Writer Proxy is not performing any critical operations.
+         BUSY, //! Writer Proxy is performing a critical operation. Some actions (e.g. stop) should wait for its completion.
+         STOPPED, //! Writer Proxy has been requested to \c stop.
++        STOPPING, //! \c stop is waiting for the critical operation in course; that operation sets STOPPED when it ends.
+     };
+ 
+     /**

@@ -1,0 +1,89 @@
+From: Husarion <support@husarion.com>
+Subject: [PATCH] TypeLookupManager: stop its threads before their endpoints are deleted
+
+When a participant closes, ~TypeLookupManager() deleted the four endpoints and
+the four histories of the type lookup service first and stopped the threads
+that answer requests and handle replies afterwards. Deleting a writer sets the
+mutex pointer of its history to null. A request answered in between ended in
+WriterHistory::create_change() locking a null mutex: a segmentation fault at
+address 0x10 in the thread dds.tls.requests.
+
+Both threads are now stopped and joined first. The two stop functions become
+public; they may be called twice, and the destructors of the listeners still
+call them. Internal headers only, no ABI or wire change.
+
+This is the order of upstream's commit 3b4966787 (in 3.6.3 and 3.2.6), without
+the rest of that commit. The patch goes away with 3.6.3.
+
+---
+--- a/src/cpp/fastdds/builtin/type_lookup_service/TypeLookupManager.cpp
++++ b/src/cpp/fastdds/builtin/type_lookup_service/TypeLookupManager.cpp
+@@ -76,6 +76,16 @@ TypeLookupManager::TypeLookupManager()
+ 
+ TypeLookupManager::~TypeLookupManager()
+ {
++    // Stop the processing threads before the endpoints and histories they send with are deleted
++    if (nullptr != request_listener_)
++    {
++        request_listener_->stop_request_processor_thread();
++    }
++    if (nullptr != reply_listener_)
++    {
++        reply_listener_->stop_reply_processor_thread();
++    }
++
+     if (nullptr != builtin_reply_reader_)
+     {
+         participant_->deleteUserEndpoint(builtin_reply_reader_->getGuid());
+--- a/src/cpp/fastdds/builtin/type_lookup_service/TypeLookupReplyListener.hpp
++++ b/src/cpp/fastdds/builtin/type_lookup_service/TypeLookupReplyListener.hpp
+@@ -74,6 +74,11 @@ public:
+      */
+     virtual ~TypeLookupReplyListener() override;
+ 
++    /**
++     * @brief Stops the thread that process the received replies.
++     */
++    void stop_reply_processor_thread();
++
+ protected:
+ 
+     /**
+@@ -81,11 +86,6 @@ protected:
+      */
+     void start_reply_processor_thread();
+ 
+-    /**
+-     * @brief Stops the thread that process the received replies.
+-     */
+-    void stop_reply_processor_thread();
+-
+     /**
+      * @brief Process the replies in the queue.
+      */
+--- a/src/cpp/fastdds/builtin/type_lookup_service/TypeLookupRequestListener.hpp
++++ b/src/cpp/fastdds/builtin/type_lookup_service/TypeLookupRequestListener.hpp
+@@ -91,6 +91,11 @@ public:
+      */
+     virtual ~TypeLookupRequestListener() override;
+ 
++    /**
++     * @brief Stops the thread that process the received requests.
++     */
++    void stop_request_processor_thread();
++
+ protected:
+ 
+     /**
+@@ -98,11 +103,6 @@ protected:
+      */
+     void start_request_processor_thread();
+ 
+-    /**
+-     * @brief Stops the thread that process the received requests.
+-     */
+-    void stop_request_processor_thread();
+-
+     /**
+      * @brief Process the requests in the queue.
+      */

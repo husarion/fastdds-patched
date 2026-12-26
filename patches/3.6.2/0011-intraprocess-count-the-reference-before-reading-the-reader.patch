@@ -1,0 +1,88 @@
+From: Husarion <support@husarion.com>
+Subject: [PATCH] Intra-process: a reference to a local reader counts itself before it reads the reader
+
+Two gaps in upstream's LocalReaderPointer (eProsima/Fast-DDS PR #5034), both
+read in the source; a test of the pointer class alone is in repro/.
+
+1. RefCountedPointer::Instance read is_active_ and took the pointer first and
+counted itself afterwards. In between, the thread that deletes the reader can
+run deactivate(), see no instance, return and free the reader; the writer then
+counts itself and calls the freed reader. It is the crash PR #5034 is about,
+with a smaller window. acquire() now counts first and reads is_active_ after
+it, both under the mutex deactivate() takes. The destructor decreases the count
+whenever it was increased, also when the reader was gone, and the decrease to
+zero wakes deactivate().
+
+2. StatefulWriter::intraprocess_heartbeat() looked the reader up before it took
+the writer's mutex. Its caller for the initial heartbeat is a timer, which does
+not hold that mutex, while start(), stop() and every other delivery change the
+same shared_ptr of the ReaderLocator with it held. The mutex is now taken
+first, as Fast DDS 2.6.12 did before PR #5034. The order writer mutex, then
+domain mutex, is that of the other deliveries. As since PR #5034, the function
+unlocks before it calls the reader. The mutex is recursive and that drops one
+level only: the call from the timer runs the reader without it, while the six
+other callers took it themselves and still hold it there, as they did before.
+
+Version 3.6.2: the gaps are upstream's own (utils/RefCountedPointer.hpp and
+rtps/reader/LocalReaderPointer.hpp, there for BaseReader). Both are private
+headers, so no other program carries a copy.
+
+No member is added or moved.
+---
+diff --git a/src/cpp/rtps/writer/StatefulWriter.cpp b/src/cpp/rtps/writer/StatefulWriter.cpp
+index 84b292e..ee14e74 100644
+--- a/src/cpp/rtps/writer/StatefulWriter.cpp
++++ b/src/cpp/rtps/writer/StatefulWriter.cpp
+@@ -445,11 +445,13 @@ bool StatefulWriter::intraprocess_heartbeat(
+         bool liveliness)
+ {
+     bool returned_value = false;
++    // The initial heartbeat event comes here without the mutex, and local_reader() uses the proxy's shared pointer,
++    // which start(), stop() and the other deliveries change with the mutex held.
++    std::unique_lock<RecursiveTimedMutex> lockW(mp_mutex);
+     LocalReaderPointer::Instance local_reader = reader_proxy->local_reader();
+ 
+     if (local_reader)
+     {
+-        std::unique_lock<RecursiveTimedMutex> lockW(mp_mutex);
+         SequenceNumber_t first_seq = get_seq_num_min();
+         SequenceNumber_t last_seq = get_seq_num_max();
+ 
+diff --git a/src/cpp/utils/RefCountedPointer.hpp b/src/cpp/utils/RefCountedPointer.hpp
+index bb1cfa7..4e812c3 100644
+--- a/src/cpp/utils/RefCountedPointer.hpp
++++ b/src/cpp/utils/RefCountedPointer.hpp
+@@ -100,12 +100,8 @@ public:
+         explicit Instance(
+                 const std::shared_ptr<RefCountedPointer<T>>& parent)
+             : parent_(parent)
+-            , ptr_(parent && parent->is_active_ ? parent->ptr_ : nullptr)
++            , ptr_(parent_ ? parent_->acquire() : nullptr)
+         {
+-            if (parent_)
+-            {
+-                parent_->inc_instances();
+-            }
+         }
+ 
+         /**
+@@ -168,12 +164,17 @@ public:
+ private:
+ 
+     /**
+-     * @brief Increase the reference count.
++     * @brief Increase the reference count, then tell whether the pointee may be used.
++     * Both under the mutex deactivate() takes: either deactivate() sees this instance and waits for it, or this
++     * instance sees the pointer deactivated. The count goes up in both cases, as the instance always decreases it.
++     *
++     * @return The pointee, nullptr when it was deactivated.
+      */
+-    void inc_instances()
++    T* acquire()
+     {
+         std::unique_lock<std::mutex> lock(mutex_);
+         ++instances_;
++        return is_active_ ? ptr_ : nullptr;
+     }
+ 
+     /**

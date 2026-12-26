@@ -1,0 +1,837 @@
+From: Husarion <support@husarion.com>
+Subject: [PATCH] Intra-process: a writer holds a counted reference to a local reader, not a raw pointer
+
+A writer that delivers in-process to a reader of another participant of the
+same process (ReaderLocator::local_reader()) kept a raw RTPSReader*. The
+pointer is dropped only by matched_reader_remove(), which for the builtin
+discovery readers of a participant that was deleted runs when the surviving
+participant's receive thread handles the dead one's DATA(p) dispose, after
+the readers are freed. Any change the survivor adds to its SEDP writers in
+between (an endpoint of its own created or deleted) calls processDataMsg(),
+processGapMsg() or processHeartbeatMsg() on freed memory:
+StatefulWriter::intraprocess_delivery+153, a load through the freed reader's
+vtable. A process that deletes one of several participants while another
+creates or deletes endpoints dies of SIGSEGV; rclpy with a few contexts that
+come and go does within minutes.
+
+This is upstream's fix, eProsima/Fast-DDS PR #5034 (Redmine 21293, in 3.2.0),
+as backported to 2.14.x in PR #5367 (commit 28e2ce8fa, in 2.14.4), carried
+to 2.6.12 by hand: the reader owns a LocalReaderPointer (RefCountedPointer),
+writers hold a shared_ptr to it and take an Instance for each call, and
+deleting the reader first deactivates the pointer and waits for the calls in
+flight. intraprocess_heartbeat() unlocks the writer's mutex once before it
+calls the reader, as upstream does. 2.6.x has no backport upstream (2.6.13 and the
+branch still hold the raw pointer). Differences from #5367: no statistics
+connection list in StatelessWriter on 2.6, logInfo instead of
+EPROSIMA_LOG_INFO, 2.6's processGapMsg/processHeartbeatMsg signatures; the
+tests of the PR are not carried.
+
+Never use this patch without 0011. On its own it brings two gaps to 2.6.12 that
+0011 closes, and the second one is not in the stock library. build.sh refuses
+0009 without 0011.
+
+Unlike upstream, RTPSReader::local_actions_on_reader_removed() is not
+virtual (nothing overrides it), so no vtable changes. ABI: the DDS layer, which
+rmw_fastrtps uses, is untouched. Installed classes of the RTPS layer change:
+- RTPSReader gains local_ptr_ as its last member (upstream has it in the
+  middle), so every member it had stays in place and its inline accessors work
+  in a program built against the old header. It grows by 16 bytes, and so do the
+  classes derived from it, whose own members move: StatefulReader::getTimes()
+  and getMatchedWritersSize() of an old program read the wrong place.
+- ReaderLocator's raw pointer becomes a shared_ptr. ReaderLocator and
+  ReaderProxy grow by 8 bytes, their later members move, and
+  ReaderLocator::local_reader() keeps its symbol with another return type.
+A program that uses those needs a rebuild. See the README.
+---
+diff --git a/include/fastdds/rtps/reader/LocalReaderPointer.hpp b/include/fastdds/rtps/reader/LocalReaderPointer.hpp
+new file mode 100644
+index 0000000..7642dfb
+--- /dev/null
++++ b/include/fastdds/rtps/reader/LocalReaderPointer.hpp
+@@ -0,0 +1,50 @@
++// Copyright 2024 Proyectos y Sistemas de Mantenimiento SL (eProsima).
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++//     http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++/**
++ * @file LocalReaderPointer.hpp
++ */
++
++#ifndef FASTDDS_RTPS_READER__LOCALREADERPOINTER_HPP
++#define FASTDDS_RTPS_READER__LOCALREADERPOINTER_HPP
++
++#ifndef DOXYGEN_SHOULD_SKIP_THIS_PUBLIC
++
++#include <fastrtps/utils/RefCountedPointer.hpp>
++
++namespace eprosima {
++namespace fastrtps {
++namespace rtps {
++
++class RTPSReader;
++
++struct LocalReaderPointer : public RefCountedPointer<RTPSReader>
++{
++    LocalReaderPointer(
++            RTPSReader* ptr)
++        : RefCountedPointer<RTPSReader>(ptr)
++    {
++    }
++
++    virtual ~LocalReaderPointer() = default;
++
++};
++
++}  // namespace rtps
++}  // namespace fastdds
++}  // namespace eprosima
++
++#endif  // ifndef DOXYGEN_SHOULD_SKIP_THIS_PUBLIC
++
++#endif // FASTDDS_RTPS_READER__LOCALREADERPOINTER_HPP
+diff --git a/include/fastdds/rtps/reader/RTPSReader.h b/include/fastdds/rtps/reader/RTPSReader.h
+index 34dd8e0..f052d9d 100644
+--- a/include/fastdds/rtps/reader/RTPSReader.h
++++ b/include/fastdds/rtps/reader/RTPSReader.h
+@@ -45,6 +45,7 @@ struct CacheChange_t;
+ struct ReaderHistoryState;
+ class WriterProxyData;
+ class IDataSharingListener;
++struct LocalReaderPointer;
+ 
+ /**
+  * Class RTPSReader, manages the reception of data from its matched writers.
+@@ -170,6 +171,11 @@ public:
+             const SequenceNumber_t& gapStart,
+             const SequenceNumberSet_t& gapList) = 0;
+ 
++    /**
++     * @brief Waits for not being referenced/used by any other entity.
++     */
++    void local_actions_on_reader_removed();
++
+     /**
+      * Method to indicate the reader that some change has been removed due to HistoryQos requirements.
+      * @param change Pointer to the CacheChange_t.
+@@ -477,6 +483,14 @@ protected:
+             uint16_t fragment_size,
+             CacheChange_t*& change);
+ 
++    /**
++     * @brief Retrieves the local pointer to this reader
++     * to be used by other local entities.
++     *
++     * @return Local pointer to this reader.
++     */
++    std::shared_ptr<LocalReaderPointer> get_local_pointer();
++
+     //!ReaderHistory
+     ReaderHistory* mp_history;
+     //!Listener
+@@ -509,6 +523,10 @@ protected:
+ 
+     eprosima::fastdds::rtps::IReaderDataFilter* data_filter_ = nullptr;
+ 
++    /// RefCountedPointer of this instance. The last member, so that those before it stay where they were for a
++    /// program built against the header without it.
++    std::shared_ptr<LocalReaderPointer> local_ptr_;
++
+ private:
+ 
+     RTPSReader& operator =(
+diff --git a/include/fastdds/rtps/writer/ReaderLocator.h b/include/fastdds/rtps/writer/ReaderLocator.h
+index bfead3e..86e2a84 100644
+--- a/include/fastdds/rtps/writer/ReaderLocator.h
++++ b/include/fastdds/rtps/writer/ReaderLocator.h
+@@ -21,11 +21,12 @@
+ #ifndef DOXYGEN_SHOULD_SKIP_THIS_PUBLIC
+ 
+ #include <vector>
+-#include <fastdds/rtps/common/Locator.h>
+ #include <fastdds/rtps/common/Guid.h>
++#include <fastdds/rtps/common/Locator.h>
++#include <fastdds/rtps/common/LocatorSelectorEntry.hpp>
+ #include <fastdds/rtps/common/SequenceNumber.h>
+ #include <fastdds/rtps/messages/RTPSMessageGroup.h>
+-#include <fastdds/rtps/common/LocatorSelectorEntry.hpp>
++#include <fastdds/rtps/reader/LocalReaderPointer.hpp>
+ 
+ namespace eprosima {
+ namespace fastrtps {
+@@ -69,10 +70,10 @@ public:
+         return is_local_reader_;
+     }
+ 
+-    RTPSReader* local_reader();
++    LocalReaderPointer::Instance local_reader();
+ 
+     void local_reader(
+-            RTPSReader* local_reader)
++            std::shared_ptr<LocalReaderPointer> local_reader)
+     {
+         local_reader_ = local_reader;
+     }
+@@ -254,7 +255,7 @@ private:
+     LocatorSelectorEntry locator_info_;
+     bool expects_inline_qos_;
+     bool is_local_reader_;
+-    RTPSReader* local_reader_;
++    std::shared_ptr<LocalReaderPointer> local_reader_;
+     std::vector<GuidPrefix_t> guid_prefix_as_vector_;
+     std::vector<GUID_t> guid_as_vector_;
+     IDataSharingNotifier* datasharing_notifier_;
+diff --git a/include/fastdds/rtps/writer/ReaderProxy.h b/include/fastdds/rtps/writer/ReaderProxy.h
+index 5ca0b68..5030537 100644
+--- a/include/fastdds/rtps/writer/ReaderProxy.h
++++ b/include/fastdds/rtps/writer/ReaderProxy.h
+@@ -294,7 +294,7 @@ public:
+      * Get the local reader on the same process (if any).
+      * @return The local reader on the same process.
+      */
+-    inline RTPSReader* local_reader()
++    inline LocalReaderPointer::Instance local_reader()
+     {
+         return locator_info_.local_reader();
+     }
+diff --git a/include/fastrtps/utils/RefCountedPointer.hpp b/include/fastrtps/utils/RefCountedPointer.hpp
+new file mode 100644
+index 0000000..572ef84
+--- /dev/null
++++ b/include/fastrtps/utils/RefCountedPointer.hpp
+@@ -0,0 +1,222 @@
++// Copyright 2024 Proyectos y Sistemas de Mantenimiento SL (eProsima).
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++//     http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++/**
++ * @file RefCountedPointer.hpp
++ */
++
++#ifndef UTILS__REFCOUNTEDPOINTER_HPP
++#define UTILS__REFCOUNTEDPOINTER_HPP
++
++#ifndef DOXYGEN_SHOULD_SKIP_THIS_PUBLIC
++
++#include <atomic>
++#include <cassert>
++#include <condition_variable>
++#include <cstdint>
++#include <memory>
++#include <mutex>
++
++namespace eprosima {
++namespace fastrtps {
++
++/**
++ * @brief Class to manage a local pointer with reference counting.
++ *
++ * It is similar to std::shared_ptr, but designed for cases where
++ * a shared pointer cannot be used due to API restrictions.
++ *
++ * USAGE:
++ * - On T class:
++ *   - Add a shared_ptr<RefCountedPointer<T>> local_ptr_ member.
++ *   - Call local_ptr_->deactivate() before destroying T.
++ *
++ * - On classes that need to use a pointer to T:
++ *   - Keep a copy of the shared_ptr<RefCountedPointer<T>>.
++ *   - Whenever you need to access T:
++ *     RefCountedPointer<T>::Instance instance(local_ptr_)
++ *     if (instance)
++ *     {
++ *         ptr->method();
++ *     }
++ */
++template<typename T>
++class RefCountedPointer
++{
++public:
++
++    class Instance;
++
++    /**
++     * @brief Explicit constructor.
++     * @param ptr Pointer to manage.
++     *
++     * @pre nullptr != ptr. We must ensure that the pointer we
++     * are manaing is valid.
++     */
++    explicit RefCountedPointer(
++            T* ptr)
++        : ptr_(ptr)
++        , is_active_(true)
++        , instances_(0)
++    {
++        assert(nullptr != ptr);
++    }
++
++    ~RefCountedPointer() = default;
++
++    // Non-copyable and non-movable
++    RefCountedPointer(
++            const RefCountedPointer&) = delete;
++    RefCountedPointer& operator =(
++            const RefCountedPointer&) = delete;
++    RefCountedPointer(
++            RefCountedPointer&&) = delete;
++    RefCountedPointer& operator =(
++            RefCountedPointer&&) = delete;
++
++    /**
++     * @brief Class to manage the local pointer instance.
++     * It will increase the reference count on construction and decrease
++     * it on destruction. Provides a facade to access the pointee.
++     */
++    class Instance
++    {
++    public:
++
++        /**
++         * @brief Constructor.
++         * @param parent Shared pointer reference to its RefCountedPointer.
++         */
++        explicit Instance(
++                const std::shared_ptr<RefCountedPointer<T>>& parent)
++            : parent_(parent)
++            , ptr_(parent && parent->is_active_ ? parent->ptr_ : nullptr)
++        {
++            if (parent_)
++            {
++                parent_->inc_instances();
++            }
++        }
++
++        /**
++         * @brief Destructor.
++         */
++        ~Instance()
++        {
++            if (parent_)
++            {
++                parent_->dec_instances();
++            }
++        }
++
++        // Non-copyable, default movable
++        Instance(
++                const Instance&) = delete;
++        Instance& operator =(
++                const Instance&) = delete;
++        Instance(
++                Instance&&) = default;
++        Instance& operator =(
++                Instance&&) = default;
++
++        /**
++         * @brief operator to check if the pointer is valid.
++         */
++        operator bool() const
++        {
++            return nullptr != ptr_;
++        }
++
++        /**
++         * @brief operator to call the T methods.
++         */
++        T* operator ->() const
++        {
++            assert(nullptr != ptr_);
++            return ptr_;
++        }
++
++    private:
++
++        std::shared_ptr<RefCountedPointer<T>> parent_;
++        T* const ptr_;
++    };
++
++    /**
++     * @brief Ensure no more valid local pointer instances are created, and wait for current ones to die.
++     */
++    void deactivate()
++    {
++        std::unique_lock<std::mutex> lock(mutex_);
++        is_active_ = false;
++        cv_.wait(lock, [this]() -> bool
++                {
++                    return instances_ == 0;
++                });
++    }
++
++private:
++
++    /**
++     * @brief Increase the reference count.
++     */
++    void inc_instances()
++    {
++        std::unique_lock<std::mutex> lock(mutex_);
++        ++instances_;
++    }
++
++    /**
++     * @brief Decrease the reference count.
++     */
++    void dec_instances()
++    {
++        std::unique_lock<std::mutex> lock(mutex_);
++        --instances_;
++        if (instances_ == 0)
++        {
++            cv_.notify_one();
++        }
++    }
++
++    /**
++     * Pointer to the managed object.
++     */
++    T* const ptr_;
++
++    /**
++     * Indicates whether the pointee is still alive
++     * and accessing the pointer is valid.
++     */
++    std::atomic<bool> is_active_;
++
++    /**
++     * Protections for the number of instances.
++     */
++    mutable std::mutex mutex_;
++    std::condition_variable cv_;
++
++    /**
++     * Number of active instances (currently using the pointee).
++     */
++    size_t instances_;
++};
++
++}  // namespace fastdds
++}  // namespace eprosima
++
++#endif // DOXYGEN_SHOULD_SKIP_THIS_PUBLIC
++
++#endif // UTILS__REFCOUNTEDPOINTER_HPP
+diff --git a/src/cpp/rtps/RTPSDomain.cpp b/src/cpp/rtps/RTPSDomain.cpp
+index 83ef608..b4f6644 100644
+--- a/src/cpp/rtps/RTPSDomain.cpp
++++ b/src/cpp/rtps/RTPSDomain.cpp
+@@ -29,6 +29,7 @@
+ #include <fastdds/dds/log/Log.hpp>
+ #include <fastdds/rtps/history/WriterHistory.h>
+ #include <fastdds/rtps/participant/RTPSParticipant.h>
++#include <fastdds/rtps/reader/LocalReaderPointer.hpp>
+ #include <fastdds/rtps/reader/RTPSReader.h>
+ #include <fastdds/rtps/writer/RTPSWriter.h>
+ 
+@@ -618,7 +619,7 @@ RTPSParticipantImpl* RTPSDomainImpl::find_local_participant(
+     return nullptr;
+ }
+ 
+-RTPSReader* RTPSDomainImpl::find_local_reader(
++std::shared_ptr<LocalReaderPointer> RTPSDomainImpl::find_local_reader(
+         const GUID_t& reader_guid)
+ {
+     std::lock_guard<std::mutex> guard(RTPSDomain::m_mutex);
+@@ -631,7 +632,7 @@ RTPSReader* RTPSDomainImpl::find_local_reader(
+         }
+     }
+ 
+-    return nullptr;
++    return std::shared_ptr<LocalReaderPointer>(nullptr);
+ }
+ 
+ RTPSWriter* RTPSDomainImpl::find_local_writer(
+diff --git a/src/cpp/rtps/RTPSDomainImpl.hpp b/src/cpp/rtps/RTPSDomainImpl.hpp
+index 07a5bca..24bcc59 100644
+--- a/src/cpp/rtps/RTPSDomainImpl.hpp
++++ b/src/cpp/rtps/RTPSDomainImpl.hpp
+@@ -24,6 +24,7 @@
+ #include <FileWatch.hpp>
+ #endif // defined(_WIN32) || defined(__unix__)
+ 
++#include <fastdds/rtps/reader/LocalReaderPointer.hpp>
+ #include <fastrtps/rtps/reader/RTPSReader.h>
+ #include <fastrtps/rtps/RTPSDomain.h>
+ #include <fastrtps/rtps/writer/RTPSWriter.h>
+@@ -116,7 +117,7 @@ public:
+      *
+      * @returns A pointer to a local reader given its endpoint guid, or nullptr if not found.
+      */
+-    static RTPSReader* find_local_reader(
++    static std::shared_ptr<LocalReaderPointer> find_local_reader(
+             const GUID_t& reader_guid);
+ 
+     /**
+diff --git a/src/cpp/rtps/participant/RTPSParticipantImpl.cpp b/src/cpp/rtps/participant/RTPSParticipantImpl.cpp
+index 480dc0f..889e6ee 100644
+--- a/src/cpp/rtps/participant/RTPSParticipantImpl.cpp
++++ b/src/cpp/rtps/participant/RTPSParticipantImpl.cpp
+@@ -36,6 +36,7 @@
+ #include <fastdds/rtps/history/WriterHistory.h>
+ #include <fastdds/rtps/messages/MessageReceiver.h>
+ #include <fastdds/rtps/participant/RTPSParticipant.h>
++#include <fastdds/rtps/reader/LocalReaderPointer.hpp>
+ #include <fastdds/rtps/reader/StatelessReader.h>
+ #include <fastdds/rtps/reader/StatefulReader.h>
+ #include <fastdds/rtps/reader/StatelessPersistentReader.h>
+@@ -1250,7 +1251,7 @@ bool RTPSParticipantImpl::createReader(
+     return create_reader(ReaderOut, param, entityId, isBuiltin, enable, callback);
+ }
+ 
+-RTPSReader* RTPSParticipantImpl::find_local_reader(
++std::shared_ptr<LocalReaderPointer> RTPSParticipantImpl::find_local_reader(
+         const GUID_t& reader_guid)
+ {
+     shared_lock<shared_mutex> _(endpoints_list_mutex);
+@@ -1259,11 +1260,11 @@ RTPSReader* RTPSParticipantImpl::find_local_reader(
+     {
+         if (reader->getGuid() == reader_guid)
+         {
+-            return reader;
++            return reader->get_local_pointer();
+         }
+     }
+ 
+-    return nullptr;
++    return std::shared_ptr<LocalReaderPointer>();
+ }
+ 
+ RTPSWriter* RTPSParticipantImpl::find_local_writer(
+@@ -1828,6 +1829,7 @@ bool RTPSParticipantImpl::deleteUserEndpoint(
+ 
+     bool found = false, found_in_users = false;
+     Endpoint* p_endpoint = nullptr;
++    RTPSReader* reader = nullptr;
+ 
+     if (endpoint.entityId.is_writer())
+     {
+@@ -1862,6 +1864,7 @@ bool RTPSParticipantImpl::deleteUserEndpoint(
+         {
+             if ((*rit)->getGuid().entityId == endpoint.entityId) //Found it
+             {
++                reader = *rit;
+                 m_userReaderList.erase(rit);
+                 found_in_users = true;
+                 break;
+@@ -1872,6 +1875,7 @@ bool RTPSParticipantImpl::deleteUserEndpoint(
+         {
+             if ((*rit)->getGuid().entityId == endpoint.entityId) //Found it
+             {
++                reader = *rit;
+                 p_endpoint = *rit;
+                 m_allReaderList.erase(rit);
+                 found = true;
+@@ -1930,6 +1934,10 @@ bool RTPSParticipantImpl::deleteUserEndpoint(
+ #endif // if HAVE_SECURITY
+     }
+ 
++    if (reader)
++    {
++        reader->local_actions_on_reader_removed();
++    }
+     delete(p_endpoint);
+     return true;
+ }
+@@ -2017,6 +2025,11 @@ void RTPSParticipantImpl::deleteAllUserEndpoints()
+         }
+ #endif // if HAVE_SECURITY
+ 
++        if (kind == READER)
++        {
++            static_cast<RTPSReader*>(endpoint)->local_actions_on_reader_removed();
++        }
++
+         // remove the endpoints
+         delete(endpoint);
+     }
+@@ -2673,8 +2686,11 @@ bool RTPSParticipantImpl::register_in_reader(
+     }
+     else if (!fastdds::statistics::is_statistics_builtin(reader_guid.entityId))
+     {
+-        RTPSReader* reader = find_local_reader(reader_guid);
+-        res = reader->add_statistics_listener(listener);
++        LocalReaderPointer::Instance local_reader(find_local_reader(reader_guid));
++        if (local_reader)
++        {
++            res = local_reader->add_statistics_listener(listener);
++        }
+     }
+ 
+     return res;
+diff --git a/src/cpp/rtps/participant/RTPSParticipantImpl.h b/src/cpp/rtps/participant/RTPSParticipantImpl.h
+index eb76539..64a9e94 100644
+--- a/src/cpp/rtps/participant/RTPSParticipantImpl.h
++++ b/src/cpp/rtps/participant/RTPSParticipantImpl.h
+@@ -109,6 +109,7 @@ class PDP;
+ class PDPSimple;
+ class IPersistenceService;
+ class WLP;
++struct LocalReaderPointer;
+ 
+ /**
+  * @brief Class RTPSParticipantImpl, it contains the private implementation of the RTPSParticipant functions and
+@@ -472,7 +473,7 @@ public:
+     /***
+      * @returns A pointer to a local reader given its endpoint guid, or nullptr if not found.
+      */
+-    RTPSReader* find_local_reader(
++    std::shared_ptr<LocalReaderPointer> find_local_reader(
+             const GUID_t& reader_guid);
+ 
+     /***
+diff --git a/src/cpp/rtps/reader/RTPSReader.cpp b/src/cpp/rtps/reader/RTPSReader.cpp
+index 4984c67..4bf9928 100644
+--- a/src/cpp/rtps/reader/RTPSReader.cpp
++++ b/src/cpp/rtps/reader/RTPSReader.cpp
+@@ -21,19 +21,11 @@
+ #include <algorithm>
+ #include <chrono>
+ 
+-#include <rtps/history/BasicPayloadPool.hpp>
+-#include <rtps/history/CacheChangePool.h>
+-
+-#include <rtps/DataSharing/DataSharingListener.hpp>
+-
+-#include <rtps/participant/RTPSParticipantImpl.h>
+-
+-#include <rtps/reader/ReaderHistoryState.hpp>
++#include <fastdds/rtps/reader/RTPSReader.h>
+ 
+ #include <fastdds/dds/log/Log.hpp>
+-
+-#include <fastdds/rtps/reader/RTPSReader.h>
+ #include <fastdds/rtps/history/ReaderHistory.h>
++#include <fastdds/rtps/reader/LocalReaderPointer.hpp>
+ #include <fastdds/rtps/reader/ReaderListener.h>
+ #include <fastdds/rtps/resources/ResourceEvent.h>
+ 
+@@ -41,6 +33,12 @@
+ 
+ #include <statistics/rtps/StatisticsBase.hpp>
+ 
++#include <rtps/DataSharing/DataSharingListener.hpp>
++#include <rtps/history/BasicPayloadPool.hpp>
++#include <rtps/history/CacheChangePool.h>
++#include <rtps/participant/RTPSParticipantImpl.h>
++#include <rtps/reader/ReaderHistoryState.hpp>
++
+ 
+ namespace eprosima {
+ namespace fastrtps {
+@@ -105,6 +103,11 @@ RTPSReader::RTPSReader(
+     init(payload_pool, change_pool, att);
+ }
+ 
++void RTPSReader::local_actions_on_reader_removed()
++{
++    local_ptr_->deactivate();
++}
++
+ void RTPSReader::init(
+         const std::shared_ptr<IPayloadPool>& payload_pool,
+         const std::shared_ptr<IChangePool>& change_pool,
+@@ -143,6 +146,8 @@ void RTPSReader::init(
+     mp_history->mp_reader = this;
+     mp_history->mp_mutex = &mp_mutex;
+ 
++    local_ptr_ = std::make_shared<LocalReaderPointer>(this);
++
+     logInfo(RTPS_READER, "RTPSReader created correctly");
+ }
+ 
+@@ -244,6 +249,11 @@ bool RTPSReader::setListener(
+     return true;
+ }
+ 
++std::shared_ptr<LocalReaderPointer> RTPSReader::get_local_pointer()
++{
++    return local_ptr_;
++}
++
+ History::const_iterator RTPSReader::findCacheInFragmentedProcess(
+         const SequenceNumber_t& sequence_number,
+         const GUID_t& writer_guid,
+diff --git a/src/cpp/rtps/writer/ReaderLocator.cpp b/src/cpp/rtps/writer/ReaderLocator.cpp
+index 9369af1..9ac9ea5 100644
+--- a/src/cpp/rtps/writer/ReaderLocator.cpp
++++ b/src/cpp/rtps/writer/ReaderLocator.cpp
+@@ -41,7 +41,7 @@ ReaderLocator::ReaderLocator(
+     , locator_info_(max_unicast_locators, max_multicast_locators)
+     , expects_inline_qos_(false)
+     , is_local_reader_(false)
+-    , local_reader_(nullptr)
++    , local_reader_()
+     , guid_prefix_as_vector_(1u)
+     , guid_as_vector_(1u)
+     , datasharing_notifier_(nullptr)
+@@ -78,7 +78,7 @@ bool ReaderLocator::start(
+ 
+         is_local_reader_ = RTPSDomainImpl::should_intraprocess_between(owner_->getGuid(), remote_guid);
+         is_datasharing &= !is_local_reader_;
+-        local_reader_ = nullptr;
++        local_reader_.reset();
+ 
+         if (!is_local_reader_ && !is_datasharing)
+         {
+@@ -157,7 +157,7 @@ void ReaderLocator::stop()
+     guid_prefix_as_vector_.at(0) = c_GuidPrefix_Unknown;
+     expects_inline_qos_ = false;
+     is_local_reader_ = false;
+-    local_reader_ = nullptr;
++    local_reader_.reset();
+ }
+ 
+ bool ReaderLocator::send(
+@@ -183,13 +183,13 @@ bool ReaderLocator::send(
+     return true;
+ }
+ 
+-RTPSReader* ReaderLocator::local_reader()
++LocalReaderPointer::Instance ReaderLocator::local_reader()
+ {
+     if (!local_reader_)
+     {
+         local_reader_ = RTPSDomainImpl::find_local_reader(locator_info_.remote_guid);
+     }
+-    return local_reader_;
++    return LocalReaderPointer::Instance(local_reader_);
+ }
+ 
+ bool ReaderLocator::is_datasharing_reader() const
+@@ -199,15 +199,13 @@ bool ReaderLocator::is_datasharing_reader() const
+ 
+ void ReaderLocator::datasharing_notify()
+ {
+-    RTPSReader* reader = nullptr;
+     if (is_local_reader())
+     {
+-        reader = local_reader();
+-    }
+-
+-    if (reader)
+-    {
+-        reader->datasharing_listener()->notify(true);
++        LocalReaderPointer::Instance reader = local_reader();
++        if (reader)
++        {
++            reader->datasharing_listener()->notify(true);
++        }
+     }
+     else
+     {
+diff --git a/src/cpp/rtps/writer/StatefulWriter.cpp b/src/cpp/rtps/writer/StatefulWriter.cpp
+index 1a6a869..43b7e34 100644
+--- a/src/cpp/rtps/writer/StatefulWriter.cpp
++++ b/src/cpp/rtps/writer/StatefulWriter.cpp
+@@ -34,6 +34,7 @@
+ #include <fastdds/rtps/messages/RTPSMessageGroup.h>
+ 
+ #include <fastdds/rtps/participant/RTPSParticipant.h>
++#include <fastdds/rtps/reader/LocalReaderPointer.hpp>
+ #include <fastdds/rtps/resources/ResourceEvent.h>
+ #include <fastdds/rtps/resources/TimedEvent.h>
+ 
+@@ -468,14 +469,14 @@ bool StatefulWriter::intraprocess_delivery(
+         CacheChange_t* change,
+         ReaderProxy* reader_proxy)
+ {
+-    RTPSReader* reader = reader_proxy->local_reader();
+-    if (reader)
++    LocalReaderPointer::Instance local_reader = reader_proxy->local_reader();
++    if (local_reader)
+     {
+         if (change->write_params.related_sample_identity() != SampleIdentity::unknown())
+         {
+             change->write_params.sample_identity(change->write_params.related_sample_identity());
+         }
+-        return reader->processDataMsg(change);
++        return local_reader->processDataMsg(change);
+     }
+     return false;
+ }
+@@ -485,10 +486,10 @@ bool StatefulWriter::intraprocess_gap(
+         const SequenceNumber_t& first_seq,
+         const SequenceNumber_t& last_seq)
+ {
+-    RTPSReader* reader = reader_proxy->local_reader();
+-    if (reader)
++    LocalReaderPointer::Instance local_reader = reader_proxy->local_reader();
++    if (local_reader)
+     {
+-        return reader->processGapMsg(m_guid, first_seq, SequenceNumberSet_t(last_seq));
++        return local_reader->processGapMsg(m_guid, first_seq, SequenceNumberSet_t(last_seq));
+     }
+ 
+     return false;
+@@ -499,12 +500,11 @@ bool StatefulWriter::intraprocess_heartbeat(
+         bool liveliness)
+ {
+     bool returned_value = false;
++    LocalReaderPointer::Instance local_reader = reader_proxy->local_reader();
+ 
+-    std::lock_guard<RecursiveTimedMutex> guardW(mp_mutex);
+-    RTPSReader* reader = RTPSDomainImpl::find_local_reader(reader_proxy->guid());
+-
+-    if (reader)
++    if (local_reader)
+     {
++        std::unique_lock<RecursiveTimedMutex> lockW(mp_mutex);
+         SequenceNumber_t first_seq = get_seq_num_min();
+         SequenceNumber_t last_seq = get_seq_num_max();
+ 
+@@ -521,8 +521,10 @@ bool StatefulWriter::intraprocess_heartbeat(
+                 (liveliness || reader_proxy->has_changes()))
+         {
+             incrementHBCount();
++            Count_t hb_count = m_heartbeatCount;
++            lockW.unlock();
+             returned_value =
+-                    reader->processHeartbeatMsg(m_guid, m_heartbeatCount, first_seq, last_seq, true, liveliness);
++                    local_reader->processHeartbeatMsg(m_guid, hb_count, first_seq, last_seq, true, liveliness);
+         }
+     }
+ 
+diff --git a/src/cpp/rtps/writer/StatelessWriter.cpp b/src/cpp/rtps/writer/StatelessWriter.cpp
+index c13ff19..e66af2d 100644
+--- a/src/cpp/rtps/writer/StatelessWriter.cpp
++++ b/src/cpp/rtps/writer/StatelessWriter.cpp
+@@ -343,16 +343,16 @@ bool StatelessWriter::intraprocess_delivery(
+         CacheChange_t* change,
+         ReaderLocator& reader_locator)
+ {
+-    RTPSReader* reader = reader_locator.local_reader();
++    LocalReaderPointer::Instance local_reader = reader_locator.local_reader();
+ 
+-    if (reader &&
++    if (local_reader &&
+             (!reader_data_filter_ || reader_data_filter_->is_relevant(*change, reader_locator.remote_guid())))
+     {
+         if (change->write_params.related_sample_identity() != SampleIdentity::unknown())
+         {
+             change->write_params.sample_identity(change->write_params.related_sample_identity());
+         }
+-        return reader->processDataMsg(change);
++        return local_reader->processDataMsg(change);
+     }
+ 
+     return false;

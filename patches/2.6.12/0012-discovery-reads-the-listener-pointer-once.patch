@@ -1,0 +1,535 @@
+From: Husarion <support@husarion.com>
+Subject: [PATCH] Discovery: the pointer to an endpoint's listener is read once before it is called
+
+A thread that learns that a remote writer has gone tells the local readers. It
+checked the reader's listener pointer and then read the pointer again to call
+it. In between, a thread that closes the reader sets the pointer to null
+(DataReaderImpl::disable(), RTPSReader::setListener(nullptr)), and the process
+dies of SIGSEGV in EDP::unpairWriterProxy() or in
+StatefulReader::matched_writer_remove(). A process that closes readers while
+remote writers go away can die of it; it does not need two participants.
+
+This is upstream's fix, in Jazzy's 2.14.7 and Lyrical's 3.6.2 already: the
+pointer is copied once and the copy is checked and called. It comes from three
+commits of eProsima/Fast-DDS:
+- 0014b017b (PR #2857): EDP::unpairWriterProxy() and unpairReaderProxy();
+- 2078f7f7e (PR #2898): matched_writer_add() and matched_writer_remove() of
+  StatefulReader and StatelessReader, with the copy taken under the reader's
+  mutex, the one setListener() takes;
+- de70d42f6 (PR #6371; on 2.14.x 35fd9c5b9, PR #6382): the other pairing
+  functions of EDP.
+The adaptation to 2.6.x is that of PR #6591, which upstream closed without
+merging because 2.6.x takes security fixes only. This patch has its changes to
+EDP.cpp, StatefulReader.cpp and StatelessReader.cpp: compared with the diff
+GitHub serves for that request (fetched on 2026-12-24), every added and removed
+line is the same.
+
+In EDP.cpp the copy is read without a lock, as upstream does it, while
+setListener() writes the pointer under the reader's mutex. By the language's
+rules that is still a data race; it is now one read of one pointer in each
+place, instead of a check and a second read.
+
+The copy does not outlive the listener. Every call of these functions for an
+endpoint of a user, in a thread other than the one that creates or changes that
+endpoint, comes from forEachUserReader() or forEachUserWriter(), which hold
+endpoints_list_mutex shared for the whole loop. The listener is a member of
+DataReaderImpl or DataWriterImpl. Their destructors remove the endpoint before
+any member goes (RTPSParticipantImpl::deleteUserEndpoint()), and that takes the
+same mutex exclusively. So a call in flight ends before the listener is freed. The user's
+own listener is asked for inside that call; rmw_fastrtps frees it after
+delete_datareader() has returned.
+
+Not taken from PR #6591:
+- the mutex around DataReaderImpl::listener_ (PR #2898). 2.6.12 reads that
+  pointer twice in get_listener_for() too, but returns the second value, and
+  every caller checks it for null;
+- the mutex that lets one matched callback run at a time (PR #6371). It guards
+  the counts of the matched status, and it would be held while the user's
+  callback runs;
+- the tests.
+Neither mutex covers another race of the stock 2.6.12 on this path, in
+DataReaderHistory::writer_not_alive(). 0014 repairs that one.
+
+No installed header changes, and no class changes its layout.
+---
+diff --git a/src/cpp/rtps/builtin/discovery/endpoint/EDP.cpp b/src/cpp/rtps/builtin/discovery/endpoint/EDP.cpp
+index f3d6a9b..80bf65d 100644
+--- a/src/cpp/rtps/builtin/discovery/endpoint/EDP.cpp
++++ b/src/cpp/rtps/builtin/discovery/endpoint/EDP.cpp
+@@ -571,16 +571,17 @@ bool EDP::unpairWriterProxy(
+ #endif // if HAVE_SECURITY
+ 
+                     //MATCHED AND ADDED CORRECTLY:
+-                    if (r.getListener() != nullptr)
++                    ReaderListener* listener = r.getListener();
++                    if (nullptr != listener)
+                     {
+                         MatchingInfo info;
+                         info.status = REMOVED_MATCHING;
+                         info.remoteEndpointGuid = writer_guid;
+-                        r.getListener()->onReaderMatched(&r, info);
++                        listener->onReaderMatched(&r, info);
+ 
+                         const SubscriptionMatchedStatus& sub_info =
+                         update_subscription_matched_status(reader_guid, writer_guid, -1);
+-                        r.getListener()->onReaderMatched(&r, sub_info);
++                        listener->onReaderMatched(&r, sub_info);
+                     }
+                 }
+ 
+@@ -609,16 +610,17 @@ bool EDP::unpairReaderProxy(
+                     participant_guid, reader_guid);
+ #endif // if HAVE_SECURITY
+                     //MATCHED AND ADDED CORRECTLY:
+-                    if (w.getListener() != nullptr)
++                    WriterListener* listener = w.getListener();
++                    if (nullptr != listener)
+                     {
+                         MatchingInfo info;
+                         info.status = REMOVED_MATCHING;
+                         info.remoteEndpointGuid = reader_guid;
+-                        w.getListener()->onWriterMatched(&w, info);
++                        listener->onWriterMatched(&w, info);
+ 
+                         const PublicationMatchedStatus& pub_info =
+                         update_publication_matched_status(reader_guid, writer_guid, -1);
+-                        w.getListener()->onWriterMatched(&w, pub_info);
++                        listener->onWriterMatched(&w, pub_info);
+                     }
+                 }
+ 
+@@ -1079,25 +1081,27 @@ bool EDP::pairingReader(
+                             "WP:" << wdatait->guid() << " match R:" << R->getGuid() << ". RLoc:" <<
+                             wdatait->remote_locators());
+                     //MATCHED AND ADDED CORRECTLY:
+-                    if (R->getListener() != nullptr)
++                    ReaderListener* listener = R->getListener();
++                    if (nullptr != listener)
+                     {
+                         MatchingInfo info;
+                         info.status = MATCHED_MATCHING;
+                         info.remoteEndpointGuid = writer_guid;
+-                        R->getListener()->onReaderMatched(R, info);
++                        listener->onReaderMatched(R, info);
+ 
+                         const SubscriptionMatchedStatus& sub_info =
+                                 update_subscription_matched_status(reader_guid, writer_guid, 1);
+-                        R->getListener()->onReaderMatched(R, sub_info);
++                        listener->onReaderMatched(R, sub_info);
+                     }
+                 }
+ #endif // if HAVE_SECURITY
+             }
+             else
+             {
+-                if (no_match_reason.test(MatchingFailureMask::incompatible_qos) && R->getListener() != nullptr)
++                ReaderListener* listener = R->getListener();
++                if (no_match_reason.test(MatchingFailureMask::incompatible_qos) && (nullptr != listener))
+                 {
+-                    R->getListener()->on_requested_incompatible_qos(R, incompatible_qos);
++                    listener->on_requested_incompatible_qos(R, incompatible_qos);
+                 }
+ 
+                 //logInfo(RTPS_EDP,RTPS_CYAN<<"Valid Matching to writerProxy: "<<wdatait->m_guid<<RTPS_DEF<<endl);
+@@ -1110,16 +1114,16 @@ bool EDP::pairingReader(
+ #endif // if HAVE_SECURITY
+ 
+                     //MATCHED AND ADDED CORRECTLY:
+-                    if (R->getListener() != nullptr)
++                    if (nullptr != listener)
+                     {
+                         MatchingInfo info;
+                         info.status = REMOVED_MATCHING;
+                         info.remoteEndpointGuid = writer_guid;
+-                        R->getListener()->onReaderMatched(R, info);
++                        listener->onReaderMatched(R, info);
+ 
+                         const SubscriptionMatchedStatus& sub_info =
+                                 update_subscription_matched_status(reader_guid, writer_guid, -1);
+-                        R->getListener()->onReaderMatched(R, sub_info);
++                        listener->onReaderMatched(R, sub_info);
+                     }
+                 }
+             }
+@@ -1170,26 +1174,28 @@ bool EDP::pairingWriter(
+                             "RP:" << rdatait->guid() << " match W:" << W->getGuid() << ". WLoc:" <<
+                             rdatait->remote_locators());
+                     //MATCHED AND ADDED CORRECTLY:
+-                    if (W->getListener() != nullptr)
++                    WriterListener* listener = W->getListener();
++                    if (nullptr != listener)
+                     {
+                         MatchingInfo info;
+                         info.status = MATCHED_MATCHING;
+                         info.remoteEndpointGuid = reader_guid;
+-                        W->getListener()->onWriterMatched(W, info);
++                        listener->onWriterMatched(W, info);
+ 
+                         const GUID_t& writer_guid = W->getGuid();
+                         const PublicationMatchedStatus& pub_info =
+                                 update_publication_matched_status(reader_guid, writer_guid, 1);
+-                        W->getListener()->onWriterMatched(W, pub_info);
++                        listener->onWriterMatched(W, pub_info);
+                     }
+                 }
+ #endif // if HAVE_SECURITY
+             }
+             else
+             {
+-                if (no_match_reason.test(MatchingFailureMask::incompatible_qos) && W->getListener() != nullptr)
++                WriterListener* listener = W->getListener();
++                if (no_match_reason.test(MatchingFailureMask::incompatible_qos) && (nullptr != listener))
+                 {
+-                    W->getListener()->on_offered_incompatible_qos(W, incompatible_qos);
++                    listener->on_offered_incompatible_qos(W, incompatible_qos);
+                 }
+ 
+                 //logInfo(RTPS_EDP,RTPS_CYAN<<"Valid Matching to writerProxy: "<<wdatait->m_guid<<RTPS_DEF<<endl);
+@@ -1199,17 +1205,17 @@ bool EDP::pairingWriter(
+                     mp_RTPSParticipant->security_manager().remove_reader(W->getGuid(), participant_guid, reader_guid);
+ #endif // if HAVE_SECURITY
+                     //MATCHED AND ADDED CORRECTLY:
+-                    if (W->getListener() != nullptr)
++                    if (nullptr != listener)
+                     {
+                         MatchingInfo info;
+                         info.status = REMOVED_MATCHING;
+                         info.remoteEndpointGuid = reader_guid;
+-                        W->getListener()->onWriterMatched(W, info);
++                        listener->onWriterMatched(W, info);
+ 
+                         const GUID_t& writer_guid = W->getGuid();
+                         const PublicationMatchedStatus& pub_info =
+                                 update_publication_matched_status(reader_guid, writer_guid, -1);
+-                        W->getListener()->onWriterMatched(W, pub_info);
++                        listener->onWriterMatched(W, pub_info);
+ 
+ 
+                     }
+@@ -1257,25 +1263,27 @@ bool EDP::pairing_reader_proxy_with_any_local_writer(
+                             "RP:" << rdata->guid() << " match W:" << w.getGuid() << ". RLoc:" <<
+                                 rdata->remote_locators());
+                             //MATCHED AND ADDED CORRECTLY:
+-                            if (w.getListener() != nullptr)
++                            WriterListener* listener = w.getListener();
++                            if (nullptr != listener)
+                             {
+                                 MatchingInfo info;
+                                 info.status = MATCHED_MATCHING;
+                                 info.remoteEndpointGuid = reader_guid;
+-                                w.getListener()->onWriterMatched(&w, info);
++                                listener->onWriterMatched(&w, info);
+ 
+                                 const PublicationMatchedStatus& pub_info =
+                                 update_publication_matched_status(reader_guid, writerGUID, 1);
+-                                w.getListener()->onWriterMatched(&w, pub_info);
++                                listener->onWriterMatched(&w, pub_info);
+                             }
+                         }
+ #endif // if HAVE_SECURITY
+                     }
+                     else
+                     {
+-                        if (no_match_reason.test(MatchingFailureMask::incompatible_qos) && w.getListener() != nullptr)
++                        WriterListener* listener = w.getListener();
++                        if (no_match_reason.test(MatchingFailureMask::incompatible_qos) && (nullptr != listener))
+                         {
+-                            w.getListener()->on_offered_incompatible_qos(&w, incompatible_qos);
++                            listener->on_offered_incompatible_qos(&w, incompatible_qos);
+                         }
+ 
+                         if (w.matched_reader_is_matched(reader_guid)
+@@ -1286,16 +1294,16 @@ bool EDP::pairing_reader_proxy_with_any_local_writer(
+                                 w.getGuid(), participant_guid, reader_guid);
+ #endif // if HAVE_SECURITY
+                             //MATCHED AND ADDED CORRECTLY:
+-                            if (w.getListener() != nullptr)
++                            if (nullptr != listener)
+                             {
+                                 MatchingInfo info;
+                                 info.status = REMOVED_MATCHING;
+                                 info.remoteEndpointGuid = reader_guid;
+-                                w.getListener()->onWriterMatched(&w, info);
++                                listener->onWriterMatched(&w, info);
+ 
+                                 const PublicationMatchedStatus& pub_info =
+                                 update_publication_matched_status(reader_guid, writerGUID, -1);
+-                                w.getListener()->onWriterMatched(&w, pub_info);
++                                listener->onWriterMatched(&w, pub_info);
+                             }
+                         }
+                     }
+@@ -1343,10 +1351,10 @@ bool EDP::pairing_reader_proxy_with_local_writer(
+                         }
+                         else
+                         {
+-                            if (no_match_reason.test(MatchingFailureMask::incompatible_qos) &&
+-                            w.getListener() != nullptr)
++                            WriterListener* listener = w.getListener();
++                            if (no_match_reason.test(MatchingFailureMask::incompatible_qos) && (nullptr != listener))
+                             {
+-                                w.getListener()->on_offered_incompatible_qos(&w, incompatible_qos);
++                                listener->on_offered_incompatible_qos(&w, incompatible_qos);
+                             }
+ 
+                             if (w.matched_reader_is_matched(reader_guid)
+@@ -1355,16 +1363,16 @@ bool EDP::pairing_reader_proxy_with_local_writer(
+                                 mp_RTPSParticipant->security_manager().remove_reader(w.getGuid(),
+                                 remote_participant_guid, reader_guid);
+                                 //MATCHED AND ADDED CORRECTLY:
+-                                if (w.getListener() != nullptr)
++                                if (nullptr != listener)
+                                 {
+                                     MatchingInfo info;
+                                     info.status = REMOVED_MATCHING;
+                                     info.remoteEndpointGuid = reader_guid;
+-                                    w.getListener()->onWriterMatched(&w, info);
++                                    listener->onWriterMatched(&w, info);
+ 
+                                     const PublicationMatchedStatus& pub_info =
+                                     update_publication_matched_status(reader_guid, writerGUID, -1);
+-                                    w.getListener()->onWriterMatched(&w, pub_info);
++                                    listener->onWriterMatched(&w, pub_info);
+                                 }
+                             }
+                         }
+@@ -1401,16 +1409,17 @@ bool EDP::pairing_remote_reader_with_local_writer_after_security(
+                         matched = true;
+ 
+                         //MATCHED AND ADDED CORRECTLY:
+-                        if (w.getListener() != nullptr)
++                        WriterListener* listener = w.getListener();
++                        if (nullptr != listener)
+                         {
+                             MatchingInfo info;
+                             info.status = MATCHED_MATCHING;
+                             info.remoteEndpointGuid = reader_guid;
+-                            w.getListener()->onWriterMatched(&w, info);
++                            listener->onWriterMatched(&w, info);
+ 
+                             const PublicationMatchedStatus& pub_info =
+                             update_publication_matched_status(reader_guid, writerGUID, 1);
+-                            w.getListener()->onWriterMatched(&w, pub_info);
++                            listener->onWriterMatched(&w, pub_info);
+                         }
+                     }
+                     // don't look anymore
+@@ -1463,26 +1472,28 @@ bool EDP::pairing_writer_proxy_with_any_local_reader(
+                             "WP:" << wdata->guid() << " match R:" << r.getGuid() << ". WLoc:" <<
+                                 wdata->remote_locators());
+                             //MATCHED AND ADDED CORRECTLY:
+-                            if (r.getListener() != nullptr)
++                            ReaderListener* listener = r.getListener();
++                            if (nullptr != listener)
+                             {
+                                 MatchingInfo info;
+                                 info.status = MATCHED_MATCHING;
+                                 info.remoteEndpointGuid = writer_guid;
+-                                r.getListener()->onReaderMatched(&r, info);
++                                listener->onReaderMatched(&r, info);
+ 
+ 
+                                 const SubscriptionMatchedStatus& sub_info =
+                                 update_subscription_matched_status(readerGUID, writer_guid, 1);
+-                                r.getListener()->onReaderMatched(&r, sub_info);
++                                listener->onReaderMatched(&r, sub_info);
+                             }
+                         }
+ #endif // if HAVE_SECURITY
+                     }
+                     else
+                     {
+-                        if (no_match_reason.test(MatchingFailureMask::incompatible_qos) && r.getListener() != nullptr)
++                        ReaderListener* listener = r.getListener();
++                        if (no_match_reason.test(MatchingFailureMask::incompatible_qos) && (nullptr != listener))
+                         {
+-                            r.getListener()->on_requested_incompatible_qos(&r, incompatible_qos);
++                            listener->on_requested_incompatible_qos(&r, incompatible_qos);
+                         }
+ 
+                         if (r.matched_writer_is_matched(writer_guid)
+@@ -1493,16 +1504,16 @@ bool EDP::pairing_writer_proxy_with_any_local_reader(
+                             writer_guid);
+ #endif // if HAVE_SECURITY
+                             //MATCHED AND ADDED CORRECTLY:
+-                            if (r.getListener() != nullptr)
++                            if (nullptr != listener)
+                             {
+                                 MatchingInfo info;
+                                 info.status = REMOVED_MATCHING;
+                                 info.remoteEndpointGuid = writer_guid;
+-                                r.getListener()->onReaderMatched(&r, info);
++                                listener->onReaderMatched(&r, info);
+ 
+                                 const SubscriptionMatchedStatus& sub_info =
+                                 update_subscription_matched_status(readerGUID, writer_guid, -1);
+-                                r.getListener()->onReaderMatched(&r, sub_info);
++                                listener->onReaderMatched(&r, sub_info);
+                             }
+                         }
+                     }
+@@ -1550,10 +1561,10 @@ bool EDP::pairing_writer_proxy_with_local_reader(
+                         }
+                         else
+                         {
+-                            if (no_match_reason.test(MatchingFailureMask::incompatible_qos) &&
+-                            r.getListener() != nullptr)
++                            ReaderListener* listener = r.getListener();
++                            if (no_match_reason.test(MatchingFailureMask::incompatible_qos) && (nullptr != listener))
+                             {
+-                                r.getListener()->on_requested_incompatible_qos(&r, incompatible_qos);
++                                listener->on_requested_incompatible_qos(&r, incompatible_qos);
+                             }
+ 
+                             if (r.matched_writer_is_matched(writer_guid)
+@@ -1562,16 +1573,16 @@ bool EDP::pairing_writer_proxy_with_local_reader(
+                                 mp_RTPSParticipant->security_manager().remove_writer(readerGUID,
+                                 remote_participant_guid, writer_guid);
+                                 //MATCHED AND ADDED CORRECTLY:
+-                                if (r.getListener() != nullptr)
++                                if (nullptr != listener)
+                                 {
+                                     MatchingInfo info;
+                                     info.status = REMOVED_MATCHING;
+                                     info.remoteEndpointGuid = writer_guid;
+-                                    r.getListener()->onReaderMatched(&r, info);
++                                    listener->onReaderMatched(&r, info);
+ 
+                                     const SubscriptionMatchedStatus& sub_info =
+                                     update_subscription_matched_status(readerGUID, writer_guid, -1);
+-                                    r.getListener()->onReaderMatched(&r, sub_info);
++                                    listener->onReaderMatched(&r, sub_info);
+                                 }
+                             }
+                         }
+@@ -1611,16 +1622,17 @@ bool EDP::pairing_remote_writer_with_local_reader_after_security(
+                         matched = true;
+ 
+                         //MATCHED AND ADDED CORRECTLY:
+-                        if (r.getListener() != nullptr)
++                        ReaderListener* listener = r.getListener();
++                        if (nullptr != listener)
+                         {
+                             MatchingInfo info;
+                             info.status = MATCHED_MATCHING;
+                             info.remoteEndpointGuid = writer_guid;
+-                            r.getListener()->onReaderMatched(&r, info);
++                            listener->onReaderMatched(&r, info);
+ 
+                             const SubscriptionMatchedStatus& sub_info =
+                             update_subscription_matched_status(readerGUID, writer_guid, 1);
+-                            r.getListener()->onReaderMatched(&r, sub_info);
++                            listener->onReaderMatched(&r, sub_info);
+ 
+                         }
+                     }
+diff --git a/src/cpp/rtps/reader/StatefulReader.cpp b/src/cpp/rtps/reader/StatefulReader.cpp
+index 594b198..d397a10 100644
+--- a/src/cpp/rtps/reader/StatefulReader.cpp
++++ b/src/cpp/rtps/reader/StatefulReader.cpp
+@@ -194,6 +194,7 @@ bool StatefulReader::matched_writer_add(
+         const WriterProxyData& wdata)
+ {
+     assert(wdata.guid() != c_Guid_Unknown);
++    ReaderListener* listener = nullptr;
+ 
+     {
+         std::unique_lock<RecursiveTimedMutex> guard(mp_mutex);
+@@ -203,6 +204,7 @@ bool StatefulReader::matched_writer_add(
+             return false;
+         }
+ 
++        listener = mp_listener;
+         bool is_same_process = RTPSDomainImpl::should_intraprocess_between(m_guid, wdata.guid());
+         bool is_datasharing = is_datasharing_compatible_with(wdata);
+ 
+@@ -220,12 +222,11 @@ bool StatefulReader::matched_writer_add(
+                     }
+                 }
+ 
+-                if (nullptr != mp_listener)
++                if (nullptr != listener)
+                 {
+                     // call the listener without the lock taken
+                     guard.unlock();
+-                    mp_listener->on_writer_discovery(this, WriterDiscoveryInfo::CHANGED_QOS_WRITER, wdata.guid(),
+-                            &wdata);
++                    listener->on_writer_discovery(this, WriterDiscoveryInfo::CHANGED_QOS_WRITER, wdata.guid(), &wdata);
+                 }
+                 return false;
+             }
+@@ -328,9 +329,9 @@ bool StatefulReader::matched_writer_add(
+         }
+     }
+ 
+-    if (nullptr != mp_listener)
++    if (nullptr != listener)
+     {
+-        mp_listener->on_writer_discovery(this, WriterDiscoveryInfo::DISCOVERED_WRITER, wdata.guid(), &wdata);
++        listener->on_writer_discovery(this, WriterDiscoveryInfo::DISCOVERED_WRITER, wdata.guid(), &wdata);
+     }
+ 
+     return true;
+@@ -378,8 +379,9 @@ bool StatefulReader::matched_writer_remove(
+             if (nullptr != mp_listener)
+             {
+                 // call the listener without the lock taken
++                ReaderListener* listener = mp_listener;
+                 lock.unlock();
+-                mp_listener->on_writer_discovery(this, WriterDiscoveryInfo::REMOVED_WRITER, writer_guid, nullptr);
++                listener->on_writer_discovery(this, WriterDiscoveryInfo::REMOVED_WRITER, writer_guid, nullptr);
+             }
+         }
+         else
+diff --git a/src/cpp/rtps/reader/StatelessReader.cpp b/src/cpp/rtps/reader/StatelessReader.cpp
+index 331484c..88d770f 100644
+--- a/src/cpp/rtps/reader/StatelessReader.cpp
++++ b/src/cpp/rtps/reader/StatelessReader.cpp
+@@ -91,18 +91,22 @@ StatelessReader::StatelessReader(
+ bool StatelessReader::matched_writer_add(
+         const WriterProxyData& wdata)
+ {
++    ReaderListener* listener = nullptr;
++
+     {
+         std::unique_lock<RecursiveTimedMutex> guard(mp_mutex);
++        listener = mp_listener;
++
+         for (const RemoteWriterInfo_t& writer : matched_writers_)
+         {
+             if (writer.guid == wdata.guid())
+             {
+                 logWarning(RTPS_READER, "Attempting to add existing writer");
+-                if (nullptr != mp_listener)
++                if (nullptr != listener)
+                 {
+                     // call the listener without the lock taken
+                     guard.unlock();
+-                    mp_listener->on_writer_discovery(this, WriterDiscoveryInfo::CHANGED_QOS_WRITER, wdata.guid(),
++                    listener->on_writer_discovery(this, WriterDiscoveryInfo::CHANGED_QOS_WRITER, wdata.guid(),
+                             &wdata);
+                 }
+                 return false;
+@@ -177,9 +181,9 @@ bool StatelessReader::matched_writer_add(
+         }
+     }
+ 
+-    if (nullptr != mp_listener)
++    if (nullptr != listener)
+     {
+-        mp_listener->on_writer_discovery(this, WriterDiscoveryInfo::DISCOVERED_WRITER, wdata.guid(), &wdata);
++        listener->on_writer_discovery(this, WriterDiscoveryInfo::DISCOVERED_WRITER, wdata.guid(), &wdata);
+     }
+ 
+     return true;
+@@ -215,8 +219,9 @@ bool StatelessReader::matched_writer_remove(
+                 if (nullptr != mp_listener)
+                 {
+                     // call the listener without lock
++                    ReaderListener* listener = mp_listener;
+                     guard.unlock();
+-                    mp_listener->on_writer_discovery(this, WriterDiscoveryInfo::REMOVED_WRITER, writer_guid, nullptr);
++                    listener->on_writer_discovery(this, WriterDiscoveryInfo::REMOVED_WRITER, writer_guid, nullptr);
+                 }
+                 ret_val = true;
+                 break;
