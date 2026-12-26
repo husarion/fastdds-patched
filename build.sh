@@ -14,7 +14,9 @@
 # 0005 on Jazzy's 2.14.7, +husarion8 (v6) rebuilds Humble on the 2026-10-31
 # build of 2.6.12, +husarion10 (v7) adds 0006, 0007 and 0008 on Jazzy's 2.14.7 (+husarion9 was an unreleased build without 0008 whose 0007 never released its removal gate, so that name is not reused either), +husarion11 (v8) adds 0006, 0007 and 0008 on Humble's 2.6.12 and Lyrical's 3.6.2. +husarion12 and +husarion13 were
 # unreleased test builds, so those names are not reused either, +husarion14 (v8.1)
-# adds 0016 on all three. Every release takes one new N for every distro. PLATFORM (such as linux/arm64) builds for another
+# adds 0016 on all three, +husarion15 (v9) adds 0009, 0012, 0013 and 0014 on
+# Humble's 2.6.12, 0010 on Jazzy's 2.14.7 and Lyrical's 3.6.2, 0011 on all three
+# and 0018 on Lyrical's. Every release takes one new N for every distro. PLATFORM (such as linux/arm64) builds for another
 # architecture through docker's emulation, for a local build of what the release
 # workflow builds on its native runners.
 set -euo pipefail
@@ -22,9 +24,9 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 DISTRO=${1:?usage: build.sh <distro> [outdir]}
 OUT=$(realpath -m "${2:-$HERE/out/$DISTRO}")
 read -r _ PKG DIGEST PIN < <(grep -E "^$DISTRO " "$HERE/distros.env") || { echo "unknown distro $DISTRO" >&2; exit 2; }
-SUFFIX=${SUFFIX:-+husarion14}
+SUFFIX=${SUFFIX:-+husarion15}
 mkdir -p "$OUT"
 docker run --rm ${PLATFORM:+--platform "$PLATFORM"} -e DISTRO="$DISTRO" -e PKG="$PKG" -e SUFFIX="$SUFFIX" -e PIN="${PIN:-}" -e HOST_UID="$(id -u)" \
-  -v "$HERE/patches:/patches:ro" -v "$HERE/scripts:/scripts:ro" -v "$HERE/repro:/repro:ro" -v "$OUT:/out" \
+  -v "$HERE/patches:/patches:ro" -v "$HERE/licenses:/licenses:ro" -v "$HERE/scripts:/scripts:ro" -v "$HERE/repro:/repro:ro" -v "$OUT:/out" \
   "ros:$DISTRO-ros-base@$DIGEST" bash /scripts/build-inner.sh
 ls -l "$OUT"

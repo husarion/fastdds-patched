@@ -1,0 +1,15 @@
+# Third-party code that is compiled into the packages: <licence text>|<title>|<pattern of the paths the compiler reads>.
+# scripts/build-inner.sh writes the texts into /usr/share/doc/<package>/copyright and
+# stops when the compiler read a file of another component. The last three lines
+# name libraries that are linked dynamically: only their headers are read.
+boost.txt|Boost (thirdparty/boost), copyright Beman Dawes, Dave Abrahams, Ion Gaztanaga, Aleksey Gurtovoy and others, see the file headers. Boost Software License 1.0|^/b/src/thirdparty/boost/
+boost.txt|Asio (libasio-dev), copyright (c) 2003-2024 Christopher M. Kohlhoff and others. Boost Software License 1.0|^/usr/include/asio(/|\.hpp$)
+pegtl.txt|PEGTL 2.8.3 (thirdparty/taocpp-pegtl). MIT|^/b/src/thirdparty/taocpp-pegtl/
+nlohmann-json.txt|JSON for Modern C++ (thirdparty/nlohmann-json). MIT|^/b/src/thirdparty/nlohmann-json/
+filewatch.txt|FileWatch (thirdparty/filewatch). MIT|^/b/src/thirdparty/filewatch/
+optionparser.txt|The Lean Mean C++ Option Parser (thirdparty/optionparser), in the command line tool. MIT|^/b/src/thirdparty/optionparser/
+foonathan-memory.txt|foonathan/memory (ros-<distro>-foonathan-memory-vendor), linked statically. zlib|^/opt/ros/[a-z]+/include/foonathan_memory/
+md5.txt|MD5 (src/cpp/utils/md5.cpp), derived from the RSA Data Security, Inc. MD5 Message-Digest Algorithm|/utils/md5\.
+|OpenSSL, headers only|^/usr/include/([a-z0-9_]+-linux-gnu/)?openssl/
+|TinyXML-2, headers only|^/usr/include/tinyxml2\.h$
+|Fast CDR, headers only, eProsima, Apache 2.0 as Fast DDS itself|^/opt/ros/[a-z]+/include/fastcdr/
