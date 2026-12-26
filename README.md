@@ -385,7 +385,22 @@ The first four rows were measured on test builds (`+husarion13`) of the publishe
 | Humble, the same churn with DDS security | 8 SIGSEGV, 3 aborts and 2 causes of hangs in 1,096 process runs, 107,033 closes | no SIGSEGV, 3 aborts and 1 hang in 951 runs, 100,610 closes (12 more runs, disturbed by another test, are left out; 3 of them hung) |
 | The pointer class of fix 11 alone, 60 s (`repro/local_reader_pointer.sh`), rounds that used a deleted reader | Humble 14,520 of 43,682, Jazzy 9,837 of 29,660, Lyrical 10,918 of 31,825 | 0 on all three |
 
-All six hangs on Jazzy show the cycle fix 10 removes. The second row is a test that closes participants as fast as it can; an ordinary node closes far fewer. On Humble the stock package crashed in 52 of 162 runs of the same test, so v8 did not bring this.
+The packages of the release itself (`+husarion15`), beside v8.1 (2026-12-26):
+
+| What | v8.1 | v9 |
+| -- | -- | -- |
+| Jazzy amd64, deletions under overload, 3 h, two worlds each | 5 hangs in 341,039 | 0 in 313,929 |
+| Humble amd64, participants opened and closed without pause, no security | 60 crashes in 165 runs, 11,033 closes | no crash, 1 hang in 133 runs, 11,531 closes |
+| The same with DDS security | 6 crashes and 1 hang in 550 runs | 5 crashes and 1 hang in 551 |
+| Lyrical amd64, participants closing among nodes that come and go (fix 18) | 23 crashes in 8,636 rounds | 0 in 8,766 |
+| `repro/close_world.sh` on Lyrical, 15 minutes | not run | no crash in 2,213 rounds on amd64 and 2,346 on arm64 |
+| Humble amd64 with AddressSanitizer, no security: 90 cases of the reader pool and 69 process runs | not run | no report |
+| Jazzy arm64, an airlock half for 4 h | no hang, crash or missed probe; 151.0 MB at the end after 14,164 rounds | the same; 160.9 MB after 15,952 rounds |
+| Jazzy arm64 under load, a new process that has not seen a running topic after 3 s | 70 of 3,000 (2.3 %) | 99 of 3,000 (3.3 %) |
+
+The last row is worse for v9 (30 pairs of worlds, one-sided p = 0.023), and the cause is not known. The median time to the topic is 93 ms on both. Every new process saw the topic in the end, the slowest after 3.8 s on v8.1 and 4.2 s on v9. An earlier test of `+husarion13` against v8 had shown 3.6 % against 3.3 %, within chance. The memory of the airlock half grew by 5.3 kB a round on both.
+
+All six hangs on Jazzy in the first table, and the five in the second, show the cycle fix 10 removes. The second row of the first table is a test that closes participants as fast as it can; an ordinary node closes far fewer. On Humble the stock package crashed in 52 of 162 runs of the same test, so v8 did not bring this.
 
 Since v8.1 the reproducers read the topic list of a new process to its end (`repro/newcomer.sh`). Before, they piped it into `grep -q`, which could close the pipe while `ros2` still wrote, and a healthy world then read as closed.
 
