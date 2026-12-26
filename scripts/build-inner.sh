@@ -54,7 +54,7 @@ new_ver="$bin_ver$SUFFIX"
 { cat debian/copyright; sed 's/^$/./; s/^/ /' /tmp/third-party; } > /tmp/copyright && mv /tmp/copyright debian/copyright
 DEB_BUILD_OPTIONS="nocheck parallel=$(nproc)" dpkg-buildpackage -b -uc -us >/b/build.log 2>&1 || { tail -40 /b/build.log; exit 1; }
 # Every foreign file the compiler read has to belong to a listed component.
-find . -name '*.d' -path '*CMakeFiles*' -exec cat {} + | tr -s ' \\' '\n' | grep '^[/.]' | xargs -r realpath -mq | sort -u > /tmp/deps
+find . -name '*.d' -path '*CMakeFiles*' -exec cat {} + | tr -s ' \\' '\n' | grep '^[/.]' | sed 's/:$//' | xargs -r realpath -mq | sort -u > /tmp/deps
 [ "$(wc -l < /tmp/deps)" -gt 500 ] || { echo "no list of the files the compiler read" >&2; exit 1; }
 grep -v '^#' /licenses/components | cut -d'|' -f3- > /tmp/known
 unlisted=$(grep -E "$FOREIGN" /tmp/deps | grep -vEf /tmp/known || true)
