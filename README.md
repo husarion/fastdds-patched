@@ -396,9 +396,10 @@ The packages of the release itself (`+husarion15`), beside v8.1 (2026-12-26):
 | `repro/close_world.sh` on Lyrical, 15 minutes | not run | no crash in 2,213 rounds on amd64 and 2,346 on arm64 |
 | Humble amd64 with AddressSanitizer, no security: 90 cases of the reader pool and 69 process runs | not run | no report |
 | Jazzy arm64, an airlock half for 4 h | no hang, crash or missed probe; 151.0 MB at the end after 14,164 rounds | the same; 160.9 MB after 15,952 rounds |
-| Jazzy arm64 under load, a new process that has not seen a running topic after 3 s | 70 of 3,000 (2.3 %) | 99 of 3,000 (3.3 %) |
+| Jazzy arm64 under load, a new process that has not seen a running topic after 3 s, first test | 70 of 3,000 (2.3 %) | 99 of 3,000 (3.3 %) |
+| The same, separate repeat | 199 of 6,000 (3.3 %) | 190 of 6,000 (3.2 %) |
 
-The last row is worse for v9 (30 pairs of worlds, one-sided p = 0.023), and the cause is not known. The median time to the topic is 93 ms on both. Every new process saw the topic in the end, the slowest after 3.8 s on v8.1 and 4.2 s on v9. An earlier test of `+husarion13` against v8 had shown 3.6 % against 3.3 %, within chance. The memory of the airlock half grew by 5.3 kB a round on both.
+The last two rows are two tests of the same kind and are not pooled. In the first, 30 pairs of worlds, v9 was worse (one-sided p = 0.023). We then ran 60 new pairs as a repeat, and there v9 was not worse (p = 0.68, 95 % upper bound of the difference 0.45 points). The rest of the machine was quieter during the repeat, so a difference that shows only on a busier machine is not excluded. In 30 further pairs a package without 0010 ran beside one without 0011, and neither patch stood out. The median time to the topic was 93 to 94 ms in both tests and on both versions. Every process of the probe saw the topic in the end, the slowest after 3.8 s on v8.1 and 4.2 s on v9. An earlier test of `+husarion13` against v8 had shown 3.6 % against 3.3 %, within chance. The memory of the airlock half grew by 5.3 kB a round on both.
 
 All six hangs on Jazzy in the first table, and the five in the second, show the cycle fix 10 removes. The second row of the first table is a test that closes participants as fast as it can; an ordinary node closes far fewer. On Humble the stock package crashed in 52 of 162 runs of the same test, so v8 did not bring this.
 
